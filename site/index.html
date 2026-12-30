@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Songjar</title>
+<meta name="description" content="Songjar is a free, open source music player for Windows, macOS and Linux. It saves your songs to your computer and has no ads or accounts.">
+<meta name="theme-color" content="#34191d">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Albert+Sans:wght@400;500;650&family=Caprasimo&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="sky"><div class="wrap top">
+    <a class="logo" href="#main"><img src="favicon.svg" alt="" width="30" height="30">Songjar</a>
+    <nav aria-label="Main">
+      <a href="#try">Try it</a>
+      <a href="#mods">Mods</a>
+      <a href="#questions">Questions</a>
+      <a data-repo hidden>GitHub</a>
+      <a class="btn small" href="#download">Download</a>
+    </nav>
+</div></header>
+
+<main id="main">
+<div class="wall">
+  <section class="wrap hero">
+    <h1>A music player that keeps your songs on your own computer</h1>
+    <div>
+      <p>Search for a song, put it in a playlist, and Songjar saves the file. It still plays when the wifi doesn’t. Free, open source, no ads, no account.</p>
+      <p class="row"><a class="btn" href="#download" id="heroBtn">Download</a> <span id="heroNote">Windows, macOS and Linux</span></p>
+    </div>
+  </section>
+  <div class="shelf" id="shelf" role="group" aria-label="Five playlists as jars. Open one to hear it."></div>
+</div>
+<div class="plank"><p class="wrap">Open a jar. Each one plays something different.</p></div>
+
+<section class="wrap" id="try">
+  <div class="head">
+    <h2>Have a go before you install it</h2>
+    <p>This is a small working copy of the app. Rename a playlist, change its icon, search, or turn on cozy mode. The songs are made up and the sound is a little synth in your browser.</p>
+  </div>
+  <div class="app" id="app">
+    <div class="bar">
+      <label class="search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="6"/><path d="m14 14 4 4"/></svg><input id="q" type="search" placeholder="Search songs and artists" autocomplete="off" aria-label="Search songs and artists"></label>
+      <button class="cozybtn" id="cozy" aria-pressed="false"><i></i>Cozy mode</button>
+    </div>
+    <aside><ul id="lists"></ul><button id="new">New playlist</button></aside>
+    <div class="view">
+      <div class="scene" aria-hidden="true"><div class="window"><b></b></div><div class="lamp"></div></div>
+      <div class="title">
+        <button id="icon" aria-label="Change playlist icon" aria-expanded="false"></button>
+        <div><input id="name" aria-label="Playlist name" maxlength="28"><p id="meta"></p></div>
+        <button id="saveall"></button>
+      </div>
+      <div id="icons" hidden></div>
+      <ol id="tracks"></ol>
+    </div>
+    <div class="player">
+      <button id="play" aria-label="Play"></button>
+      <div class="now"><strong id="nt"></strong><span id="na"></span></div>
+      <div class="prog"><i id="pg"></i></div>
+      <button id="next" aria-label="Next song"><svg viewBox="0 0 20 20"><path d="M4 3l9 7-9 7zM14 3h3v14h-3z"/></svg></button>
+    </div>
+  </div>
+</section>
+
+<section class="paper" id="how">
+  <div class="wrap">
+    <h2>Where the music comes from</h2>
+    <div class="cols">
+      <p class="big">Songjar uses spotDL, an open source tool. You pick a song, it finds the matching recording on YouTube, and it saves the audio with the cover, artist and album filled in.</p>
+      <div>
+        <p>What you end up with is an ordinary audio file in a folder you choose. Copy it to your phone or open it in another player. If you delete Songjar, the files stay.</p>
+        <p>“Save all” does a whole playlist in one go. After that you can pull the network cable out and nothing changes.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="wrap split">
+  <div>
+    <h2>Suggestions you can look inside</h2>
+    <p>Songjar learns from what you finish, what you skip and when you listen. That history is one file on your disk. It never gets uploaded, and there is no server to upload it to.</p>
+    <p>Every suggestion can tell you why it’s there. If you don’t like the answer, change how much each reason counts, or delete the file and start over.</p>
+  </div>
+  <div class="why">
+    <p class="whyq">Why am I hearing <strong id="whyt"></strong>?</p>
+    <label>You play this artist a lot <input type="range" id="w1" min="0" max="10" value="7"></label>
+    <label>It suits the time of day <input type="range" id="w2" min="0" max="10" value="4"></label>
+    <label>You haven’t heard it lately <input type="range" id="w3" min="0" max="10" value="3"></label>
+    <ol id="picks" aria-live="polite"></ol>
+    <small>Example listening history. Move a slider and the order changes.</small>
+  </div>
+</section>
+
+<section class="mods" id="mods">
+  <div class="wrap">
+    <div class="head">
+      <h2>Change anything you don’t like</h2>
+      <p>A theme is one CSS file. Edit this one and the player next to it changes, and so does the app further up. Bigger mods can add pages, buttons and music sources. The app will ship with a starter template that has one of each.</p>
+    </div>
+    <div class="edit">
+      <div class="code">
+        <div class="tabs" id="themes" role="group" aria-label="Example themes"></div>
+        <textarea id="css" spellcheck="false" autocapitalize="off" aria-label="Theme CSS" rows="9"></textarea>
+        <p id="cssmsg" role="status"></p>
+      </div>
+      <div class="mini" id="mini">
+        <svg viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="92"/><circle cx="100" cy="100" r="74"/><circle cx="100" cy="100" r="58"/><circle class="lab" cx="100" cy="100" r="34"/><circle cx="100" cy="100" r="5"/><path d="M100 72a28 28 0 0 1 24 14"/></svg>
+        <strong>Kettle’s On</strong><span>Marla Finch</span>
+        <div class="prog"><i style="width:42%"></i></div>
+        <em>Saved to this computer</em>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="wrap" id="download">
+  <div class="head">
+    <h2>Download Songjar</h2>
+    <p id="relnote">There’s no build to download yet. Songjar is still in the works, and this page describes what the first version will do.</p>
+  </div>
+  <ul class="os" id="os"></ul>
+  <p class="fine">Songjar is written in Rust, so it starts quickly and stays small in memory. When it opens it asks GitHub if there’s a newer version, installs it and opens it. Without internet it skips that and just starts. You can turn it off.</p>
+</section>
+
+<section class="wrap" id="questions">
+  <h2>Questions</h2>
+  <div class="qa">
+  <details><summary>Is it legal?</summary><p>The app is. Downloading can be another matter: saving audio from YouTube goes against YouTube’s terms, and whether you may keep a copy of a copyrighted song depends on where you live. Use it for music you have the right to download. If you love an artist, buy the record too.</p></details>
+  <details><summary>Do I need to install anything else?</summary><p>No. The first time it opens, Songjar fetches the tools it needs, about 145 MB, and checks that nobody has tampered with them. After that it’s ready.</p></details>
+  <details><summary>What’s the catch, if it’s free?</summary><p>There isn’t a company behind it. The source code is public, so anyone can check what it does, fix it or make their own version.</p></details>
+  <details><summary>Do I need a Spotify account?</summary><p>No. Songjar isn’t connected to Spotify, and it isn’t made or approved by them.</p></details>
+  <details><summary>Can I use music files I already have?</summary><p>Yes. Point it at a folder and those songs show up next to everything else.</p></details>
+  <details><summary>What does cozy mode do?</summary><p>It dims the lights. You get warmer colours, softer corners and some weather outside the window. It’s off until you turn it on.</p></details>
+  </div>
+</section>
+</main>
+<footer><div class="wrap"><a class="logo" href="#main"><img src="favicon.svg" alt="" width="30" height="30">Songjar</a><p>Free and open source. Not affiliated with Spotify, YouTube or spotDL.</p><a data-repo hidden>Source code</a></div></footer>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

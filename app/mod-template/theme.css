@@ -1,0 +1,9 @@
+/* These five values recolour the whole app. Remove this file if your mod isn't a theme.
+   Any other CSS works too: every part of the app can be restyled from here. */
+:root {
+  --ground: #14201f;
+  --panel: #1d2e2c;
+  --text: #eaf2e6;
+  --accent: #f2b84e;
+  --corner: 12px;
+}

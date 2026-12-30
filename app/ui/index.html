@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Songjar</title>
+<link rel="stylesheet" href="style.css">
+<style id="theme"></style>
+</head>
+<body>
+<header data-tauri-drag-region>
+  <label class="search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="6"/><path d="m14 14 4 4"/></svg><input id="q" type="search" placeholder="Search songs and artists" autocomplete="off" spellcheck="false" aria-label="Search songs and artists"></label>
+  <div id="tools" role="status" hidden></div>
+  <button class="switch" id="cozy" aria-pressed="false"><i></i>Cozy mode</button>
+  <div id="win">
+    <button id="w-min" aria-label="Minimise"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
+    <button id="w-max" aria-label="Maximise"><svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="1.500"/></svg></button>
+    <button id="w-close" aria-label="Close"><svg viewBox="0 0 12 12"><path d="m2.500 2.500 7 7M9.500 2.500l-7 7"/></svg></button>
+  </div>
+</header>
+<aside>
+  <nav id="nav" aria-label="Pages"></nav>
+  <nav id="lists" aria-label="Playlists"></nav>
+  <button id="new">New playlist</button>
+  <button id="by" title="Join the Discord"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v10H9l-4 3v-3H3z"/></svg><span>Made by strezcik</span></button>
+</aside>
+<main id="view" tabindex="-1"></main>
+<footer>
+  <button id="play" class="round" aria-label="Play"></button>
+  <div id="np"></div>
+  <button class="ib" id="keep" title="Add this song" aria-label="Add this song" hidden></button>
+  <button class="ib" id="prev" aria-label="Previous song"></button>
+  <button class="ib" id="next" aria-label="Next song"></button>
+  <span class="time" id="t0">0:00</span>
+  <input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Position in the song">
+  <span class="time" id="t1">0:00</span>
+  <button class="ib" id="shuffle" aria-label="Shuffle" aria-pressed="false"></button>
+  <button class="ib" id="repeat" aria-label="Repeat" aria-pressed="false"></button>
+  <input id="vol" type="range" min="0" max="1" step="0.01" aria-label="Volume">
+</footer>
+<div id="menu" role="menu" hidden></div>
+<div id="toast" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>
