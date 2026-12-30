@@ -36,6 +36,8 @@ pub const AUDIO: [&str; 6] = ["mp3", "flac", "ogg", "m4a", "wav", "oga"];
 pub fn is_audio(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| AUDIO.contains(&e.to_ascii_lowercase().as_str()))
 }
+/// Songs similar to this one. Only YouTube Music knows that, so a song from elsewhere is looked up there first.
+pub fn similar(hit: &Hit) -> Result<Vec<Hit>> { spotdl::similar(hit) }
 /// "3:05" -> 185
 fn clock(s: &str) -> Option<u32> {
     let v: Vec<u32> = s.trim().split(':').map(|p| p.parse().ok()).collect::<Option<_>>()?;

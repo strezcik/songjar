@@ -73,6 +73,11 @@ impl Library {
         Ok(self.c().prepare_cached(&format!("SELECT {COLS} FROM songs WHERE kept=1 ORDER BY added DESC, id DESC"))?.query_map([], song)?.collect::<Result<_, _>>()?)
     }
 
+    /// Those, and everything you have come across.
+    pub fn seen(&self) -> Result<Vec<Song>> {
+        Ok(self.c().prepare_cached(&format!("SELECT {COLS} FROM songs"))?.query_map([], song)?.collect::<Result<_, _>>()?)
+    }
+
     pub fn song(&self, id: i64) -> Result<Option<Song>> {
         Ok(self.c().query_row(&format!("SELECT {COLS} FROM songs WHERE id=?"), [id], song).optional()?)
     }

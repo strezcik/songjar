@@ -1,5 +1,5 @@
 //! What you listened to, and the suggestions made from it.
-//! The history is a plain text file, one JSON object per line. It never leaves the computer.
+//! The history is a plain text file, one JSON object per line. The file never leaves the computer.
 use crate::library::Song;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};

@@ -64,10 +64,12 @@ impl Stream {
         }
     }
 
-    fn usable(&self) -> bool { let s = self.s.lock().unwrap(); s.error.is_none() && !s.cancelled }
+    pub fn usable(&self) -> bool { let s = self.s.lock().unwrap(); s.error.is_none() && !s.cancelled }
     fn size(&self) -> usize { self.s.lock().unwrap().data.len() }
     /// Stops the download and wakes anything waiting for more of it.
     pub fn cancel(&self) { self.s.lock().unwrap().cancelled = true; self.cv.notify_all(); }
+    /// All of it has arrived.
+    pub fn done(&self) -> bool { self.s.lock().unwrap().done }
     pub fn len(&self) -> u64 { self.s.lock().unwrap().total.unwrap_or(0) }
     /// What went wrong, unless it was stopped on purpose.
     pub fn error(&self) -> Option<String> { let s = self.s.lock().unwrap(); s.error.clone().filter(|_| !s.cancelled) }
@@ -155,7 +157,7 @@ impl Links {
         s.usable().then_some(s)
     }
     /// The song that was playing: kept for a while if all of it is here, so going back to it is instant.
-    pub fn done_with(&self, key: String, s: Arc<Stream>) { if s.s.lock().unwrap().done { self.keep(key, s) } else { s.cancel() } }
+    pub fn done_with(&self, key: String, s: Arc<Stream>) { if s.done() { self.keep(key, s) } else { s.cancel() } }
     /// Gives the memory of songs nobody played back.
     pub fn tidy(&self) { self.ready.lock().unwrap().retain(|r| { let keep = r.since.elapsed() < IDLE; if !keep { r.stream.cancel() } keep }) }
 }

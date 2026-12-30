@@ -62,7 +62,7 @@ const kept = () => [...songs.values()].filter(s => s.kept);
 const row = (s, i, extra) => `<li data-i="${i}" ${s.id ? `data-id="${s.id}"${s.kept ? ' draggable="true"' : ''}` : ''} class="${s.id && s.id === now.id ? 'on' : ''}">
   <button class="art" data-a="play" aria-label="Play ${esc(s.title)}">${art(s)}</button><b title="${esc(s.title)}">${esc(s.title)}</b><span title="${esc(extra ?? s.artist)}">${esc(extra ?? s.artist)}</span><span class="len">${s.secs ? mmss(s.secs) : ''}</span>
   ${s.kept ? `<button class="ib sv ${stateOf(s)}" data-a="save" title="${svLabel[stateOf(s)]}" aria-label="${svLabel[stateOf(s)]}">${svInner(stateOf(s))}</button><button class="ib" data-a="menu" aria-label="More for ${esc(s.title)}">${G.more}</button>` : `<i></i><button class="ib" data-a="add" title="Add" aria-label="Add ${esc(s.title)}">${svg('M10 4v12M4 10h12')}</button>`}</li>`;
-const rows = (l, why) => `<ol class="tracks">${l.map((s, i) => row(s, i, why?.[i])).join('')}</ol>`;
+const rows = (l, why, first = 0) => `<ol class="tracks">${l.map((s, i) => row(s, first + i, why?.[i])).join('')}</ol>`;
 const markRows = () => document.querySelectorAll('.tracks li[data-id]').forEach(li => {
   const s = songs.get(+li.dataset.id); if (!s) return;
   li.classList.toggle('on', s.id === now.id);
@@ -96,16 +96,38 @@ const jar = (l, k) => {
   <g class="lid"><rect x="32" y="18" width="116" height="29" rx="5" fill="${alt}"/><path d="M32 37h116v5a5 5 0 0 1-5 5H37a5 5 0 0 1-5-5z" fill="#0003"/></g></svg></button>`;
 };
 const SLIDERS = ['You play this artist a lot', 'It suits the time of day', 'You haven’t heard it lately'];
+/* new songs similar to what you play. null means they haven't been looked for yet */
+let finds = null, findsAt = 0, looking = false, round = 0;
+const look = async again => {
+  if (looking) return; looking = true;
+  const skip = again && finds ? finds.map(f => f.key) : [];
+  if (again) { round++; drawFinds(); }
+  try { finds = await invoke('discover', { round, skip }); } catch (e) { console.error(e); finds ??= []; if (again) toast('Couldn’t look for new songs. Are you online?'); }
+  looking = false; findsAt = Date.now(); if (view.kind === 'home') drawHome();
+  // the first few get ready right away, so they start as fast as a search result
+  for (const f of (finds || []).slice(0, 3)) { if (waiting) break; await ready(f); }
+};
+const canFind = () => S.settings.discover && S.settings.sources.includes('spotdl');
+const drawFinds = () => {
+  const e = $('finds'); if (!e) return;
+  const l = (canFind() && finds || []).map(f => known(f) || f); shown = [...shown.slice(0, e.dataset.first), ...l];
+  e.innerHTML = l.length ? `<div class="sec"><h2>New to you</h2><small>Similar to what you play, found through YouTube Music</small><button class="b" data-a="finds" ${looking ? 'disabled' : ''}>${looking ? 'Looking…' : 'Find others'}</button></div>${rows(l, finds.map(f => f.why), +e.dataset.first)}`
+    : looking && +e.dataset.first ? '<div class="sec"><h2>New to you</h2></div><p class="empty">Looking for new songs…</p>' : '';
+};
 const drawHome = async () => {
+  if (canFind() && Date.now() - findsAt > 3 * 3600e3) look();
   try { picks = await invoke('suggest'); } catch { picks = []; }
   if (view.kind !== 'home') return;
   shown = picks.map(p => songs.get(p.song)).filter(Boolean);
   const why = picks.filter(p => songs.has(p.song)).map(p => p.why);
-  if ($('picks')) { $('picks').innerHTML = rows(shown, why); return; }
+  const some = shown.length || (canFind() && finds?.length);
+  if ($('picks') && shown.length) { $('picks').innerHTML = rows(shown, why); $('finds').dataset.first = shown.length; return drawFinds(); }
   $('view').innerHTML = scene + (S.playlists.length ? `<div class="shelf">${S.playlists.map(jar).join('')}</div>` : '')
     + (shown.length ? `<div class="sec"><h2>Picked for you</h2><small>Worked out on this computer</small></div><div id="picks">${rows(shown, why)}</div>
-      <details class="tune"><summary>Change how songs are picked</summary>${SLIDERS.map((t, i) => `<label>${t}<input type="range" data-w="${i}" min="0" max="10" value="${S.settings.weights[i]}"></label>`).join('')}</details>`
-      : `<div class="sec"><h1>Nothing in the jar yet</h1></div><p class="empty">Search for a song at the top, or add a folder of music you already have.</p><div class="acts"><button class="b main" data-a="search">Search for a song</button><button class="b" data-a="folder">Add a folder</button></div>`);
+      <details class="tune"><summary>Change how songs are picked</summary>${SLIDERS.map((t, i) => `<label>${t}<input type="range" data-w="${i}" min="0" max="10" value="${S.settings.weights[i]}"></label>`).join('')}</details>` : '')
+    + `<div id="finds" data-first="${shown.length}"></div>`
+    + (some ? '' : `<div class="sec"><h1>Nothing in the jar yet</h1></div><p class="empty">Search for a song at the top, or add a folder of music you already have.</p><div class="acts"><button class="b main" data-a="search">Search for a song</button><button class="b" data-a="folder">Add a folder</button></div>`);
+  drawFinds();
   $('view').querySelectorAll('[type=range]').forEach(fill);
 };
 const drawList = () => {
@@ -158,12 +180,15 @@ const drawSearch = () => {
 /* settings */
 const sw = (on, attrs, text = '') => `<button class="switch" aria-pressed="${!!on}" ${attrs}><i></i>${text}</button>`;
 const upText = { unset: 'This copy isn’t connected to a GitHub project yet, so it can’t look for updates.', current: 'You have the newest version.', checking: 'Looking for a new version…', offline: 'You’re offline, so it didn’t look for a new version.', loading: 'Downloading a new version…' };
+const blendSays = n => +n ? `The next song fades in over the last ${count(+n, 'second')}` : 'Off. The next song starts right when the last one ends';
 const drawSettings = () => {
   const s = S.settings, u = S.update;
   $('view').innerHTML = `<div class="set"><h1>Settings</h1>
   <section><h2>Music</h2>
     <div class="line"><div>Music folder<small>${esc(s.music_dir)}</small></div><button class="b" data-a="show" data-v="music">Open</button><button class="b" data-a="musicdir">Change</button></div>
     <div class="line"><div>Save every song I add<small>So it plays without internet</small></div>${sw(s.save_all, 'data-s="save_all" aria-label="Save every song I add"')}</div>
+    <div class="line"><div>Find new songs for me<small>Shows them on Home, and keeps the music going when your songs run out. To do that, it tells YouTube Music which songs you want more of</small></div>${sw(s.discover, 'data-s="discover" aria-label="Find new songs for me"')}</div>
+    <div class="line"><div>Blend songs into each other<small id="blendsays">${blendSays(s.crossfade)}</small></div><input type="range" id="blend" style="width:150px;flex:none" min="0" max="12" value="${s.crossfade}" aria-label="Seconds songs blend into each other"></div>
     <div class="line"><div>Music I already have<small>Adds the songs in a folder. The files stay where they are</small></div><button class="b" data-a="folder">Add a folder</button></div></section>
   <section><h2>Where songs come from</h2>${S.sources.filter(x => x.id !== 'link').map(x => `<div class="line"><div>${esc(x.name)}<small>${esc(x.about)}</small></div>${sw(s.sources.includes(x.id), `data-src="${x.id}" aria-label="${esc(x.name)}"`)}</div>`).join('')}
     ${ext.sources.map(x => `<div class="line"><div>${esc(x.name)}<small>Added by a mod</small></div></div>`).join('')}
@@ -175,7 +200,7 @@ const drawSettings = () => {
     <div class="line"><div>Make a mod<small>Creates a folder with a theme, a page, a button and a source to start from</small></div><input class="txt" id="modname" placeholder="Name of your mod" maxlength="40" aria-label="Name of your mod"><button class="b" data-a="newmod">Create</button></div>
     <div class="line"><div>Reload mods when their files change<small>For while you’re making one</small></div>${sw(s.reload_mods, 'data-s="reload_mods" aria-label="Reload mods when their files change"')}</div>
     <div class="line"><small>Mods can do anything Songjar can. Only switch on ones you trust.</small><button class="b" data-a="show" data-v="mods">Open mods folder</button></div></section>
-  <section><h2>Listening history</h2><div class="line"><div>Used to pick songs for you<small>One text file on this computer. It’s never sent anywhere</small></div><button class="b" data-a="show" data-v="data">Show it</button><button class="b" data-a="forget">Delete it</button></div></section>
+  <section><h2>Listening history</h2><div class="line"><div>Used to pick songs for you<small>One text file on this computer. The file is never sent anywhere</small></div><button class="b" data-a="show" data-v="data">Show it</button><button class="b" data-a="forget">Delete it</button></div></section>
   <section><h2>Updates</h2><div class="line"><div>Songjar ${esc(S.version)}<small>${u.state === 'ready' ? `Version ${esc(u.version)} is downloaded. It installs when you close Songjar.` : u.state === 'failed' ? `Couldn’t check: ${esc(u.error)}` : upText[u.state]}</small></div>${u.state === 'ready' ? '<button class="b main" data-a="update">Restart now</button>' : u.state === 'unset' ? '' : '<button class="b" data-a="check">Check now</button>'}</div>
     <div class="line"><div>Update by itself<small>Looks for a new version each time Songjar opens, and skips it when you’re offline</small></div>${sw(s.auto_update, 'data-s="auto_update" aria-label="Update by itself"')}</div></section></div>`;
   $('view').querySelectorAll('[type=range]').forEach(fill);
@@ -206,15 +231,34 @@ const drawNow = () => {
 let turn = 0;
 const start = async id => {
   const s = songs.get(id), t = ++turn; if (!s) return;
-  waiting = id; now = { id: 0, playing: false, pos: 0 }; drawNow(); markRows();
+  cued = 0; waiting = id; now = { id: 0, playing: false, pos: 0 }; drawNow(); markRows();
   let ok = false; try { ok = await call('play', { id }); } catch { /* call() has shown why */ }
   // something else was clicked in the meantime
   if (t !== turn) return;
   waiting = 0;
-  if (ok) { now = { id, playing: true, pos: 0 }; fire('play', pub(s)); const n = songs.get(queue[qi + 1]); if (n) ready(n); }
+  if (ok) { now = { id, playing: true, pos: 0 }; fire('play', pub(s)); ahead(); }
   drawNow(); markRows();
 };
-const halt = () => { turn++; waiting = 0; from = null; now = { id: 0, playing: false, pos: 0 }; invoke('control', { what: 'stop' }); drawNow(); markRows(); };
+/* What comes after this song. It gets ready as soon as this one starts, and shortly before the end
+   the player is given it, so it can blend the two by itself. */
+const COMING = 40;
+let cued = 0, more = null, spare = null;
+const after = () => repeat === 2 ? now.id : queue[qi + 1] ?? (repeat === 1 ? queue[0] : 0);
+const cueNext = () => { const id = after() || 0; if (id === cued) return; cued = id; invoke('cue', { id }).catch(e => console.error(e)); };
+const ahead = async () => { if (!repeat && queue.length - qi <= 2) await extend(); const n = songs.get(after()), n2 = !repeat && songs.get(queue[qi + 2]); if (n) await ready(n); if (n2) ready(n2); };
+/* The queue runs out: similar songs you don't know yet follow. If there are none, the other search results do. */
+const extend = () => {
+  const q = queue, seed = songs.get(q[qi]); if (more?.q === q) return more.p;
+  const p = (async () => {
+    let l = []; if (seed && canFind()) try { l = await invoke('similar', { id: seed.id, skip: q }); } catch (e) { console.error(e); }
+    if (q !== queue) return;
+    l.forEach(s => { if (!songs.has(s.id)) songs.set(s.id, s); });
+    q.push(...(l.length ? l.map(s => s.id) : spare?.q === q ? spare.ids : []).filter(i => !q.includes(i))); if (!l.length) spare = null;
+  })().finally(() => { if (more?.q === q) more = null; });
+  more = { q, p }; return p;
+};
+const radio = s => { toast('Similar songs follow'); return playFrom([s.id], 0); };
+const halt = () => { turn++; cued = 0; waiting = 0; from = null; now = { id: 0, playing: false, pos: 0 }; invoke('control', { what: 'stop' }); drawNow(); markRows(); };
 const playFrom = (ids, i, src = null) => {
   from = src; queue = [...ids]; qi = i;
   if (shuffle) { const [f] = queue.splice(i, 1); mix(queue); queue.unshift(f); qi = 0; }
@@ -223,11 +267,16 @@ const playFrom = (ids, i, src = null) => {
 const mix = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } };
 /* more than half counts as heard, a few seconds counts as nothing, in between is a skip */
 const leave = () => { const s = songs.get(now.id); if (!s || now.pos < 3) return; const heard = now.pos > (s.secs || 1) / 2; invoke('log', { id: s.id, what: heard ? 'finish' : 'skip' }); if (heard) fire('finish', pub(s)); now.pos = 0; };
-const step = d => {
+const step = async d => {
   if (!queue.length) return;
   if (d < 0 && now.pos > 4) { now.pos = 0; return call('control', { what: 'seek', value: 0 }); }
   leave(); let i = qi + d;
-  if (i >= queue.length) { if (repeat !== 1) return halt(); i = 0; }
+  if (i >= queue.length && repeat !== 1) {
+    const t = ++turn, q = queue; waiting = now.id; now = { id: 0, playing: false, pos: 0 }; drawNow(); await extend();
+    if (t !== turn || q !== queue) return;
+    waiting = 0; if (i >= queue.length) return halt();
+  }
+  if (i >= queue.length) i = 0;
   qi = Math.max(0, i); return start(queue[qi]);
 };
 const toggle = () => {
@@ -238,6 +287,13 @@ const toggle = () => {
   call('control', { what: now.playing ? 'pause' : 'play' });
 };
 listen('player', ({ payload: p }) => {
+  if (p.switched && !waiting) {
+    // the player went on by itself
+    const old = songs.get(now.id); if (old) { invoke('log', { id: old.id, what: 'finish' }); fire('finish', pub(old)); }
+    if (repeat !== 2) { const i = qi + 1 < queue.length ? qi + 1 : 0; qi = queue[i] === p.id ? i : Math.max(0, queue.indexOf(p.id)); }
+    now = { id: p.id, playing: p.playing, pos: p.pos }; cued = 0; seeking = false;
+    fire('play', pub(songs.get(p.id))); drawNow(); markRows(); return ahead();
+  }
   if (p.id !== now.id && p.id !== waiting) return;
   if (p.error) { toast(p.error); turn++; now = { id: p.id, playing: false, pos: p.id === now.id ? now.pos : 0, broken: true }; waiting = 0; return drawNow(); }
   if (p.id !== now.id) return;
@@ -247,6 +303,7 @@ listen('player', ({ payload: p }) => {
   }
   const was = now.playing; now = { id: p.id, playing: p.playing, pos: p.pos };
   drawNow(); if (was !== now.playing) markRows();
+  if (p.playing && p.total && p.total - p.pos < COMING) cueNext();
 });
 listen('job', async ({ payload: j }) => {
   const s = songs.get(j.id);
@@ -305,10 +362,11 @@ const openMenu = (x, y, items) => {
   m.querySelector('button')?.focus();
 };
 const listItems = get => [...S.playlists.map(l => ({ text: l.name || 'Untitled', icon: icon(l.icon, l.color), run: async () => { await addTo(l, await get()); if (view.kind !== 'search' || true) refreshAfterAdd(); } })), { text: 'New playlist', run: async () => newList(await get()) }];
-const refreshAfterAdd = () => { if (view.kind === 'search') drawSearch(); else if (view.kind === 'list') refresh(); };
-const addMenu = (s, x, y) => openMenu(x, y, [{ text: 'Add to' }, ...listItems(() => addSong(s)), { text: 'All songs only', run: async () => { await addSong(s); refreshAfterAdd(); toast('Added'); } }]);
+const refreshAfterAdd = () => { if (view.kind === 'search') drawSearch(); else if (view.kind === 'list') refresh(); else if (view.kind === 'home') drawHome(); };
+const addMenu = (s, x, y) => openMenu(x, y, [{ text: 'Add to' }, ...listItems(() => addSong(s)), { text: 'All songs only', run: async () => { await addSong(s); refreshAfterAdd(); toast('Added'); } }, ...(canFind() ? [null, { text: 'Play similar songs', run: async () => { if (!s.id) { const [n] = await call('songs_hear', { hits: [asHit(s)] }); if (!songs.has(n.id)) songs.set(n.id, n); s = n; } return radio(songs.get(s.id)); } }] : [])]);
 const songMenu = (s, x, y) => openMenu(x, y, [
   { text: 'Play next', run: () => { if (!queue.length) return playFrom([s.id], 0); queue.splice(qi + 1, 0, s.id); ready(s); toast('Plays next'); } },
+  canFind() && { text: 'Play similar songs', run: () => radio(s) },
   view.kind === 'list' && { text: 'Take out of this playlist', run: async () => { const l = list(view.id); await setList(l, l.songs.filter(i => i !== s.id)); refresh(); } },
   s.path ? s.source !== 'file' && { text: 'Delete the saved file', run: async () => { if (now.id === s.id) halt(); await call('song_unsave', { id: s.id }); s.path = null; refresh(); } } : { text: 'Save to this computer', run: () => call('save', { ids: [s.id], now: false }) },
   { text: s.source === 'file' ? 'Remove from Songjar (keeps the file)' : 'Remove from Songjar', run: async () => {
@@ -341,13 +399,15 @@ let volT; $('vol').oninput = () => { const v = +$('vol').value; fill($('vol')); 
 const V = $('view');
 const rowOf = e => { const li = e.target.closest('.tracks li'); return li && { li, s: li.dataset.id ? songs.get(+li.dataset.id) : shown[+li.dataset.i] }; };
 const playRow = async ({ li, s }) => {
-  if (view.kind === 'search') {
-    // Next carries on through the results of the same source, without adding any of them
+  const search = view.kind === 'search';
+  if (search || li.closest('#finds')) {
     const from = [...li.parentNode.children].map(x => shown[+x.dataset.i]), i = from.indexOf(shown[+li.dataset.i]), fresh = from.filter(x => !x.id);
     if (fresh.length) (await call('songs_hear', { hits: fresh.map(asHit) })).forEach(n => { if (!songs.has(n.id)) songs.set(n.id, n); });
     const ids = from.map(x => known(x)?.id);
-    if (view.kind === 'search') { shown = shown.map(x => known(x) || x); document.querySelectorAll('.tracks li').forEach(x => { const k = shown[+x.dataset.i]; if (k?.id) x.dataset.id = k.id; }); }
-    return playFrom(ids, i);
+    if (V.contains(li)) { shown = shown.map(x => known(x) || x); document.querySelectorAll('.tracks li').forEach(x => { const k = shown[+x.dataset.i]; if (k?.id) x.dataset.id = k.id; }); }
+    if (!search || !canFind()) return playFrom(ids, i);
+    // similar songs follow a search result, instead of ten more versions of the same thing
+    const p = playFrom(shuffle ? [ids[i]] : ids.slice(0, i + 1), shuffle ? 0 : i); spare = { q: queue, ids: ids.slice(i + 1) }; return p;
   }
   const ids = shown.map(x => x.id); return playFrom(ids, ids.indexOf(s.id), view.kind === 'list' ? view.id : null);
 };
@@ -364,7 +424,8 @@ const acts = {
   show: b => call('show', { what: b.dataset.v }),
   musicdir: async () => { const d = await dialog.open({ directory: true, title: 'Where should new songs be saved?' }); if (d) { await set({ music_dir: d }); refresh(); toast('New songs go there. Saved ones stay where they are'); } },
   newmod: async () => { const id = await call('mod_new', { name: $('modname').value }); await loadMods(); refresh(); call('show', { what: 'mods' }); toast(`Created the folder ${id}`); },
-  forget: async b => { if (!sure(b, 'Really delete?')) return; await call('history_clear'); toast('Listening history deleted'); },
+  forget: async b => { if (!sure(b, 'Really delete?')) return; await call('history_clear'); finds = null; findsAt = 0; toast('Listening history deleted'); },
+  finds: () => look(true),
   check: () => call('update_check'), update: () => call('update_now')
 };
 V.onclick = async e => {
@@ -387,6 +448,7 @@ V.oninput = e => {
   const t = e.target;
   if (t.id === 'name') { const l = list(view.id); l.name = t.value; drawSide(); }
   if (t.dataset.w) { fill(t); const w = [...S.settings.weights]; w[t.dataset.w] = +t.value; S.settings.weights = w; clearTimeout(V.t); V.t = setTimeout(async () => { await set({ weights: w }); drawHome(); }, 200); }
+  if (t.id === 'blend') { fill(t); $('blendsays').textContent = blendSays(t.value); S.settings.crossfade = +t.value; clearTimeout(V.t); V.t = setTimeout(() => set({ crossfade: +t.value }), 200); }
   if (t.dataset.c) { if (t.type === 'range') fill(t); const c = [...S.settings.colors]; c[t.dataset.c] = t.type === 'range' ? t.value + 'px' : t.value; S.settings.colors = c; applyTheme(); clearTimeout(V.t); V.t = setTimeout(() => set({ colors: c }), 300); }
 };
 V.onchange = async e => {

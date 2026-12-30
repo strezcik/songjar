@@ -11,6 +11,10 @@ pub struct Settings {
     pub sources: Vec<String>,
     /// How much each reason counts in suggestions: artist, time of day, not heard lately
     pub weights: [f64; 3],
+    /// Ask YouTube Music for new songs similar to the ones you play
+    pub discover: bool,
+    /// How many seconds songs overlap, 0 to 12
+    pub crossfade: f64,
     pub cozy: bool,
     pub theme: String,
     /// Ground, panel, text, accent and corner of the "Mine" theme
@@ -22,7 +26,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { music_dir: PathBuf::new(), save_all: true, sources: vec!["spotdl".into(), "archive".into()], weights: [7., 4., 3.], cozy: false, theme: "Cherry".into(), colors: ["#1b2430", "#26313f", "#eef0e8", "#ff9f7a", "10px"].map(String::from).into(), mods: vec![], reload_mods: false, auto_update: true, volume: 0.8 }
+        Self { music_dir: PathBuf::new(), save_all: true, sources: vec!["spotdl".into(), "archive".into()], weights: [7., 4., 3.], discover: true, crossfade: 6.0, cozy: false, theme: "Cherry".into(), colors: ["#1b2430", "#26313f", "#eef0e8", "#ff9f7a", "10px"].map(String::from).into(), mods: vec![], reload_mods: false, auto_update: true, volume: 0.8 }
     }
 }
 impl Settings {

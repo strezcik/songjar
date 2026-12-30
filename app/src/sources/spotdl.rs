@@ -2,7 +2,7 @@
 //! Songjar searches by itself and gives spotDL the link of the exact recording. Handing spotDL
 //! plain words instead makes it guess, and it can come back with a different song.
 use super::{Link, Source, clock, is_audio, ytdlp};
-use crate::{library::Hit, net, tools::{Paths, Tools}};
+use crate::{discover::same_artist, library::Hit, net, tools::{Paths, Tools}};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{env, fs, path::{Path, PathBuf}, process::{Child, Command, Stdio}, thread, time::{Duration, Instant}};
@@ -18,11 +18,9 @@ impl Source for SpotDl {
     fn about(&self) -> &'static str { "Finds songs on YouTube Music and saves them with spotDL" }
 
     fn search(&self, query: &str) -> Result<Vec<Hit>> {
-        let body = json!({"context": {"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20260101.01.00", "hl": "en"}}, "query": query, "params": SONGS});
-        let v: Value = net::agent().post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
-            .header("origin", "https://music.youtube.com").send_json(body).context("couldn't reach YouTube Music")?.body_mut().read_json()?;
+        let v = ask("search", json!({"query": query, "params": SONGS}))?;
         let mut rows = vec![];
-        walk(&v, &mut rows);
+        walk(&v, "musicResponsiveListItemRenderer", &mut rows);
         Ok(rows.into_iter().filter_map(row).collect())
     }
 
@@ -51,6 +49,25 @@ impl Source for SpotDl {
         check(&hit.key)?;
         ytdlp::link(&tools.wait()?, &hit.key, early)
     }
+}
+
+fn ask(what: &str, mut body: Value) -> Result<Value> {
+    body["context"] = json!({"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20260101.01.00", "hl": "en"}});
+    Ok(net::agent().post(format!("https://music.youtube.com/youtubei/v1/{what}?prettyPrint=false"))
+        .header("origin", "https://music.youtube.com").send_json(body).context("couldn't reach YouTube Music")?.body_mut().read_json()?)
+}
+
+/// The "radio" YouTube Music makes for a song.
+pub fn similar(hit: &Hit) -> Result<Vec<Hit>> {
+    let key = if hit.source == "spotdl" { hit.key.clone() } else {
+        let found = SpotDl.search(&format!("{} {}", hit.artist, hit.title))?;
+        match found.into_iter().take(5).find(|h| same_artist(&h.artist, &hit.artist)) { Some(h) => h.key, None => return Ok(vec![]) }
+    };
+    check(&key)?;
+    let v = ask("next", json!({"videoId": key, "playlistId": format!("RDAMVM{key}"), "isAudioOnly": true}))?;
+    let mut rows = vec![];
+    walk(&v, "playlistPanelVideoRenderer", &mut rows);
+    Ok(rows.into_iter().filter_map(panel).filter(|h| h.key != key).collect())
 }
 
 fn check(key: &str) -> Result<()> {
@@ -98,12 +115,32 @@ fn reason(log: &str) -> String {
     format!("spotDL couldn't save it: {}", line.chars().take(200).collect::<String>())
 }
 
-fn walk<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
+fn walk<'a>(v: &'a Value, name: &str, out: &mut Vec<&'a Value>) {
     match v {
-        Value::Object(o) => for (k, v) in o { if k == "musicResponsiveListItemRenderer" { out.push(v) } else { walk(v, out) } },
-        Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+        Value::Object(o) => for (k, v) in o { if k == name { out.push(v) } else { walk(v, name, out) } },
+        Value::Array(a) => a.iter().for_each(|v| walk(v, name, out)),
         _ => {}
     }
+}
+
+fn runs(v: &Value) -> String { v["runs"].as_array().into_iter().flatten().filter_map(|x| x["text"].as_str()).collect() }
+
+fn panel(r: &Value) -> Option<Hit> {
+    // only proper recordings: videos often talk before the music, and uploads by fans can be anything
+    let kind = &r["navigationEndpoint"]["watchEndpoint"]["watchEndpointMusicSupportedConfigs"]["watchEndpointMusicConfig"]["musicVideoType"];
+    if kind.as_str().is_some_and(|k| k != "MUSIC_VIDEO_TYPE_ATV") { return None }
+    let about = runs(&r["longBylineText"]);
+    let mut parts = about.split(" • ");
+    let thumb = r["thumbnail"]["thumbnails"].as_array().and_then(|t| t.last()).and_then(|t| t["url"].as_str()).unwrap_or_default();
+    Some(Hit {
+        source: "spotdl".into(),
+        key: r["videoId"].as_str()?.into(),
+        title: Some(runs(&r["title"])).filter(|t| !t.is_empty())?,
+        artist: parts.next().unwrap_or_default().into(),
+        album: parts.next().unwrap_or_default().into(),
+        secs: clock(&runs(&r["lengthText"])).unwrap_or(0),
+        cover: thumb.replace("w544-h544", "w400-h400"),
+    })
 }
 
 fn row(r: &Value) -> Option<Hit> {
@@ -137,11 +174,21 @@ mod tests {
             "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://x/a=w120-h120-l90"}]}}}}},
             {"musicResponsiveListItemRenderer": {"flexColumns": []}}]});
         let mut rows = vec![];
-        walk(&v, &mut rows);
+        walk(&v, "musicResponsiveListItemRenderer", &mut rows);
         let h: Vec<Hit> = rows.into_iter().filter_map(row).collect();
         assert_eq!(h.len(), 1);
         assert_eq!((h[0].title.as_str(), h[0].artist.as_str(), h[0].album.as_str(), h[0].secs), ("Night", "Ann & Bo", "LP", 183));
         assert!(h[0].cover.contains("w400"));
+    }
+    #[test]
+    fn reads_a_similar_song() {
+        let t = |t: &[&str]| json!({"runs": t.iter().map(|t| json!({"text": t})).collect::<Vec<_>>()});
+        let p = |kind: &str| json!({"videoId": "8dMKK5k4zPA", "title": t(&["Night"]), "longBylineText": t(&["Ann", " & ", "Bo", " • ", "LP", " • ", "2004"]), "lengthText": t(&["3:03"]),
+            "thumbnail": {"thumbnails": [{"url": "https://x/a=w60"}, {"url": "https://x/a=w544-h544-l90"}]},
+            "navigationEndpoint": {"watchEndpoint": {"watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {"musicVideoType": kind}}}}});
+        let h = panel(&p("MUSIC_VIDEO_TYPE_ATV")).unwrap();
+        assert_eq!((h.title.as_str(), h.artist.as_str(), h.album.as_str(), h.secs, h.cover.as_str()), ("Night", "Ann & Bo", "LP", 183, "https://x/a=w400-h400-l90"));
+        assert!(panel(&p("MUSIC_VIDEO_TYPE_UGC")).is_none());
     }
     #[test]
     fn explains_failures() { assert!(reason("a\nLookupError: No results\n").contains("No results")); }

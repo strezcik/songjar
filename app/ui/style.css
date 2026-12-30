@@ -58,7 +58,7 @@ button.art::after{content:"";position:absolute;inset:0;background:#000a url('dat
 .ib{width:40px;height:40px;display:grid;place-items:center;border-radius:50%;flex:none}.ib svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;opacity:.72}.ib:hover svg{opacity:1}
 .sv.saved svg{stroke:var(--accent);opacity:1}.sv.failed svg{stroke:#ff8f70;opacity:1}.sv.waiting svg{opacity:.4}
 @keyframes dl{to{transform:translateY(3px)}}.sv.saving svg{animation:dl .35s infinite alternate;opacity:1}
-.empty{color:var(--soft);padding:14px 0 22px;max-width:56ch}.sec{margin:28px 0 8px;display:flex;align-items:baseline;gap:12px}.sec:first-child{margin-top:0}
+.empty{color:var(--soft);padding:14px 0 22px;max-width:56ch}.sec{margin:28px 0 8px;display:flex;align-items:baseline;gap:12px}.sec:first-child{margin-top:0}.sec .b{margin-left:auto}
 
 .shelf{display:flex;align-items:flex-end;gap:22px;overflow-x:auto;overflow-y:hidden;padding:30px 10px 0;margin:0 -28px;padding-inline:38px;border-bottom:26px solid #8a5638;box-shadow:inset 0 -6px #a86f49}
 .jar{flex:0 0 132px;border-radius:10px;margin-bottom:6px}.jar svg{display:block;width:100%;overflow:visible}.jar:hover{filter:none}

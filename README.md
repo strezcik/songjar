@@ -8,6 +8,8 @@ Runs on Windows, macOS and Linux.
 - **Playlists your way.** Any name, any colour, a built-in icon or your own picture. Drag songs to reorder them.
 - **Works offline.** Every song you add is saved, unless you turn that off.
 - **Suggestions made on your computer.** Three sliders decide how they are picked. The history is one text file you can read or delete.
+- **New songs you’ll probably like.** Home shows songs you haven’t come across yet, and similar ones follow when your queue runs out. Songjar asks YouTube Music what is similar to a few songs you like, so YouTube Music learns which songs those are. You can switch this off in Settings.
+- **Songs blend into each other.** The next one is loaded before the current one ends. Choose 0 to 12 seconds in Settings.
 - **Mods.** Themes in CSS, extra pages, buttons and music sources in JavaScript. Settings has a button that makes a starter mod.
 - **Cozy mode.** A lamp, and snow outside the window.
 

@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod discover;
 mod history;
 mod jobs;
 mod library;
@@ -32,10 +33,14 @@ pub struct App {
     player: Mutex<Sender<player::Cmd>>,
     links: stream::Links,
     /// the song being streamed
-    live: Mutex<Option<(String, Arc<stream::Stream>)>>,
+    live: Mutex<Live>,
     /// goes up with every song started or stopped, so a slow answer can tell it is too late
     turn: AtomicU64,
+    /// the song that is ready to follow, if it is streamed, and a number like `turn` for it
+    cued: Mutex<Live>,
+    cue_turn: AtomicU64,
 }
+type Live = Option<(String, Arc<stream::Stream>)>;
 impl App {
     pub fn emit(&self, name: &str, v: impl Serialize + Clone) { let _ = self.handle.emit(name, v); }
     fn mods(&self) -> PathBuf { self.dir.join("mods") }
@@ -43,10 +48,24 @@ impl App {
     /// Whatever was playing or loading is no longer wanted.
     fn new_turn(&self) -> u64 {
         if let Some((k, s)) = self.live.lock().unwrap().take() { self.links.done_with(k, s) }
+        self.uncue();
         self.turn.fetch_add(1, Ordering::SeqCst) + 1
+    }
+    fn uncue(&self) -> u64 {
+        if let Some((k, s)) = self.cued.lock().unwrap().take() { self.links.done_with(k, s) }
+        self.cue_turn.fetch_add(1, Ordering::SeqCst) + 1
+    }
+    /// The player went on to the cued song.
+    fn switched(&self) {
+        let new = self.cued.lock().unwrap().take();
+        let same = |s: &Arc<stream::Stream>| new.as_ref().is_some_and(|n| Arc::ptr_eq(&n.1, s));
+        let old = self.live.lock().unwrap().take();
+        if let Some((k, s)) = old && !same(&s) { self.links.done_with(k, s) }
+        *self.live.lock().unwrap() = new;
     }
     /// Nothing has been played since Songjar started.
     pub fn untouched(&self) -> bool { self.turn.load(Ordering::SeqCst) == 0 }
+    fn may_discover(&self) -> bool { let s = self.settings.lock().unwrap(); s.discover && s.sources.iter().any(|s| s == "spotdl") }
     fn missing(&self) -> Vec<i64> {
         self.lib.songs().unwrap_or_default().into_iter().filter(|s| s.path.is_none()).map(|s| s.id).collect()
     }
@@ -150,29 +169,98 @@ fn playlist_set(app: S, id: i64, songs: Vec<i64>) -> R<()> { app.lib.playlist_se
 fn play(app: S, id: i64) -> R<bool> {
     let turn = app.new_turn();
     let s = app.lib.song(id).map_err(e)?.ok_or("that song was removed")?;
-    if let Some(p) = &s.path {
-        if Path::new(p).exists() { app.play(player::Cmd::Load(id, player::From::File(p.into()))); return Ok(true) }
-        if s.hit.source == "file" { return Err("the file has been moved or deleted".into()) }
-        app.lib.set_path(id, None).map_err(e)?;
-    }
+    let secs = s.hit.secs as f64;
+    if let Some(p) = file(&app, &s)? { app.play(player::Cmd::Load(id, player::From::File(p), secs)); return Ok(true) }
     app.play(player::Cmd::Stop);
+    let Some(live) = stream_of(&app, &s.hit, false, &|| app.turn.load(Ordering::SeqCst) == turn)? else { return Ok(false) };
+    *app.live.lock().unwrap() = Some((stream::key(&s.hit), live.clone()));
+    app.play(player::Cmd::Load(id, player::From::Net(live), secs));
+    Ok(true)
+}
+
+/// The saved file of a song, if it has one.
+fn file(app: &App, s: &library::Song) -> R<Option<PathBuf>> {
+    let Some(p) = &s.path else { return Ok(None) };
+    if Path::new(p).exists() { return Ok(Some(p.into())) }
+    if s.hit.source == "file" { return Err("the file has been moved or deleted".into()) }
+    app.lib.set_path(s.id, None).map_err(e)?;
+    Ok(None)
+}
+
+/// Opens a song from the internet. Gives nothing once `wanted` says no: clicking something else
+/// meanwhile means this one is never started.
+fn stream_of(app: &App, hit: &Hit, early: bool, wanted: &dyn Fn() -> bool) -> R<Option<Arc<stream::Stream>>> {
     let open = || {
-        let l = app.links.get(&s.hit, &app.tools, false)?;
-        while l.from > stream::seconds() && app.turn.load(Ordering::SeqCst) == turn { thread::sleep(Duration::from_millis(60)) }
-        // clicking something else meanwhile means this one is never started
-        if app.turn.load(Ordering::SeqCst) != turn { anyhow::bail!("stopped") }
+        let l = app.links.get(hit, &app.tools, early)?;
+        while l.from > stream::seconds() && wanted() { thread::sleep(Duration::from_millis(60)) }
+        if !wanted() { anyhow::bail!("stopped") }
         stream::Stream::open(&l.url)
     };
-    let live = match app.links.take(&s.hit).map_or_else(&open, Ok) {
+    let live = match app.links.take(hit).map_or_else(&open, Ok) {
         // the link may have run out, so ask for a new one once
-        Err(_) if app.turn.load(Ordering::SeqCst) == turn && net::online() => { app.links.forget(&s.hit); open() }
+        Err(_) if wanted() && net::online() => { app.links.forget(hit); open() }
         r => r,
     };
-    if app.turn.load(Ordering::SeqCst) != turn { if let Ok(l) = live { l.cancel() } return Ok(false) }
-    let live = live.map_err(|x| if net::online() { e(x) } else { "You’re offline, and this song isn’t saved on this computer".into() })?;
-    *app.live.lock().unwrap() = Some((stream::key(&s.hit), live.clone()));
-    app.play(player::Cmd::Load(id, player::From::Net(live)));
+    if !wanted() { if let Ok(l) = live { app.links.done_with(stream::key(hit), l) } return Ok(None) }
+    live.map(Some).map_err(|x| if net::online() { e(x) } else { "You’re offline, and this song isn’t saved on this computer".into() })
+}
+
+/// Gets the song that follows ready in the player, which blends it in by itself. 0 takes it back.
+#[tauri::command(async)]
+fn cue(app: S, id: i64) -> R<bool> {
+    let (turn, mine) = (app.turn.load(Ordering::SeqCst), app.uncue());
+    app.play(player::Cmd::Uncue);
+    if id == 0 { return Ok(false) }
+    let wanted = || app.turn.load(Ordering::SeqCst) == turn && app.cue_turn.load(Ordering::SeqCst) == mine;
+    let s = app.lib.song(id).map_err(e)?.ok_or("that song was removed")?;
+    let secs = s.hit.secs as f64;
+    if let Some(p) = file(&app, &s)? { if wanted() { app.play(player::Cmd::Cue(id, player::From::File(p), secs)) } return Ok(true) }
+    let key = stream::key(&s.hit);
+    // repeating the same song needs no second download
+    let same = app.live.lock().unwrap().as_ref().filter(|l| l.0 == key && l.1.usable()).map(|l| l.1.clone());
+    let live = match same { Some(l) => l, None => match stream_of(&app, &s.hit, true, &wanted)? { Some(l) => l, None => return Ok(false) } };
+    // the player must not wait for the internet while another song is on
+    while !live.done() && live.usable() && wanted() { thread::sleep(Duration::from_millis(50)) }
+    if !live.done() || !wanted() { return Ok(false) }
+    *app.cued.lock().unwrap() = Some((key, live.clone()));
+    app.play(player::Cmd::Cue(id, player::From::Net(live), secs));
     Ok(true)
+}
+
+/// Similar songs you don't know yet, to follow this one.
+#[tauri::command(async)]
+fn similar(app: S, id: i64, skip: Vec<i64>) -> R<Vec<library::Song>> {
+    if !app.may_discover() { return Ok(vec![]) }
+    let s = app.lib.song(id).map_err(e)?.ok_or("that song was removed")?;
+    let list = [(s.hit.clone(), sources::similar(&s.hit).map_err(e)?)];
+    let (seen, events) = (app.lib.seen().map_err(e)?, app.history.read());
+    let mut finds = discover::mix(&list, &discover::Known::new(seen.iter().map(|s| &s.hit)), &events, 12);
+    // hardly anything new: then also songs that showed up in a search, but were never played
+    if finds.len() < 5 {
+        let played: std::collections::HashSet<i64> = events.iter().map(|e| e.song).chain(skip).collect();
+        finds = discover::mix(&list, &discover::Known::new(seen.iter().filter(|s| s.kept || played.contains(&s.id)).map(|s| &s.hit)), &events, 12);
+    }
+    finds.iter().map(|f| app.lib.hear(&f.hit).map_err(e)).collect()
+}
+
+/// New songs for the home page. `round` goes up to ask about other songs than last time, and
+/// `skip` holds the keys that were already shown.
+#[tauri::command(async)]
+fn discover(app: S, round: usize, skip: Vec<String>) -> R<Vec<discover::Find>> {
+    if !app.may_discover() { return Ok(vec![]) }
+    let (seen, events) = (app.lib.seen().map_err(e)?, app.history.read());
+    let seeds = discover::seeds(&seen, &events, Local::now().timestamp());
+    let n = seeds.len();
+    let ask: Vec<Hit> = (0..n.min(5)).filter_map(|i| seen.iter().find(|s| s.id == seeds[(round * 5 + i) % n])).map(|s| s.hit.clone()).collect();
+    let answers: Vec<_> = thread::scope(|t| {
+        let all: Vec<_> = ask.iter().map(|h| t.spawn(move || sources::similar(h))).collect();
+        all.into_iter().map(|a| a.join().unwrap_or_else(|_| Err(anyhow::anyhow!("it stopped unexpectedly")))).collect()
+    });
+    let (mut lists, mut error) = (vec![], None);
+    for (h, a) in ask.into_iter().zip(answers) { match a { Ok(l) => lists.push((h, l)), Err(x) => error = Some(e(x)) } }
+    if let (true, Some(x)) = (lists.is_empty(), error) { return Err(x) }
+    let known = discover::Known::new(seen.iter().map(|s| &s.hit));
+    Ok(discover::mix(&lists, &known, &events, 60).into_iter().filter(|f| !skip.contains(&f.hit.key)).take(15).collect())
 }
 
 #[tauri::command(async)]
@@ -209,6 +297,7 @@ fn settings_set(app: S, patch: Value) -> R<()> {
         let mut new = s.clone();
         new.patch(patch).map_err(e)?;
         new.save(&app.dir.join("settings.json")).map_err(e)?;
+        app.play(player::Cmd::Blend(new.crossfade));
         *s = new;
     }
     if save_all { app.jobs.add(&app, &app.missing(), false) }
@@ -278,7 +367,11 @@ fn setup(h: &AppHandle) -> anyhow::Result<Arc<App>> {
     let settings = settings::Settings::load(&dir.join("settings.json"), music);
     let configured = h.config().plugins.0.get("updater").and_then(|u| u["pubkey"].as_str()).is_some_and(|k| !k.is_empty());
     let tell = h.clone();
-    let player = player::start(move |n| { let _ = tell.emit("player", n); });
+    let player = player::start(move |n| {
+        if n.switched && let Some(app) = tell.try_state::<Arc<App>>() { app.switched() }
+        let _ = tell.emit("player", n);
+    });
+    let _ = player.send(player::Cmd::Blend(settings.crossfade));
     let _ = player.send(player::Cmd::Volume(settings.volume));
     let app = Arc::new(App {
         handle: h.clone(),
@@ -292,6 +385,8 @@ fn setup(h: &AppHandle) -> anyhow::Result<Arc<App>> {
         links: Default::default(),
         live: Default::default(),
         turn: Default::default(),
+        cued: Default::default(),
+        cue_turn: Default::default(),
         dir,
     });
     jobs::start(app.clone());
@@ -335,7 +430,7 @@ fn main() {
         })
         .setup(|a| { let app = setup(a.handle())?; a.manage(app); Ok(()) })
         .invoke_handler(tauri::generate_handler![
-            load, search, songs_hear, prepare, song_add, song_remove, song_unsave, save, playlist_new, playlist_edit, playlist_delete, playlist_set, play, control, log, suggest,
+            load, search, songs_hear, prepare, song_add, song_remove, song_unsave, save, playlist_new, playlist_edit, playlist_delete, playlist_set, play, cue, control, log, suggest, similar, discover,
             history_clear, settings_set, import, show, tools_retry, update_check, update_now, mods_list, mod_code, mod_new, mods_stamp, fetch_json
         ])
         .build(tauri::generate_context!())
