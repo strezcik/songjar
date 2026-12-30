@@ -32,7 +32,7 @@ pub struct App {
     player: Mutex<Sender<player::Cmd>>,
     links: stream::Links,
     /// the song being streamed
-    live: Mutex<Option<Arc<stream::Stream>>>,
+    live: Mutex<Option<(String, Arc<stream::Stream>)>>,
     /// goes up with every song started or stopped, so a slow answer can tell it is too late
     turn: AtomicU64,
 }
@@ -42,7 +42,7 @@ impl App {
     fn play(&self, c: player::Cmd) { let _ = self.player.lock().unwrap().send(c); }
     /// Whatever was playing or loading is no longer wanted.
     fn new_turn(&self) -> u64 {
-        if let Some(s) = self.live.lock().unwrap().take() { s.cancel() }
+        if let Some((k, s)) = self.live.lock().unwrap().take() { self.links.done_with(k, s) }
         self.turn.fetch_add(1, Ordering::SeqCst) + 1
     }
     /// Nothing has been played since Songjar started.
@@ -77,7 +77,9 @@ fn search(app: S, source: String, query: String) -> R<Vec<Hit>> {
         let app = app.inner().clone();
         thread::spawn(move || if let Ok(t) = app.tools.wait() { sources::ytdlp::warm(&t) });
     }
-    sources::get(&source).ok_or("no such source")?.search(query.trim()).map_err(e)
+    let mut hits = sources::get(&source).ok_or("no such source")?.search(query.trim()).map_err(e)?;
+    hits.retain(|h| h.secs <= sources::LONGEST);
+    Ok(hits)
 }
 
 #[tauri::command(async)]
@@ -93,9 +95,15 @@ fn song_add(app: S, hit: Hit) -> R<library::Song> {
 #[tauri::command(async)]
 fn songs_hear(app: S, hits: Vec<Hit>) -> R<Vec<library::Song>> { hits.iter().take(100).map(|h| app.lib.hear(h).map_err(e)).collect() }
 
-/// Finds out in advance where a song can be streamed from.
+/// Gets a song ready before it is clicked. Answers once it has been looked up;
+/// the audio follows in the background.
 #[tauri::command(async)]
-fn prepare(app: S, hit: Hit) { app.links.prepare(&hit, &app.tools) }
+fn prepare(app: S, hit: Hit) -> bool {
+    let Some(link) = app.links.prepare(&hit, &app.tools) else { return false };
+    let app = app.inner().clone();
+    thread::spawn(move || app.links.load(&hit, link));
+    true
+}
 
 /// Deletes the saved file, but only one that Songjar downloaded itself.
 fn drop_file(app: &App, id: i64) -> R<()> {
@@ -150,19 +158,19 @@ fn play(app: S, id: i64) -> R<bool> {
     app.play(player::Cmd::Stop);
     let open = || {
         let l = app.links.get(&s.hit, &app.tools, false)?;
-        while l.from > Local::now().timestamp_millis() as f64 / 1000.0 && app.turn.load(Ordering::SeqCst) == turn { thread::sleep(Duration::from_millis(60)) }
+        while l.from > stream::seconds() && app.turn.load(Ordering::SeqCst) == turn { thread::sleep(Duration::from_millis(60)) }
         // clicking something else meanwhile means this one is never started
         if app.turn.load(Ordering::SeqCst) != turn { anyhow::bail!("stopped") }
         stream::Stream::open(&l.url)
     };
-    let live = match open() {
+    let live = match app.links.take(&s.hit).map_or_else(&open, Ok) {
         // the link may have run out, so ask for a new one once
         Err(_) if app.turn.load(Ordering::SeqCst) == turn && net::online() => { app.links.forget(&s.hit); open() }
         r => r,
     };
     if app.turn.load(Ordering::SeqCst) != turn { if let Ok(l) = live { l.cancel() } return Ok(false) }
     let live = live.map_err(|x| if net::online() { e(x) } else { "You’re offline, and this song isn’t saved on this computer".into() })?;
-    *app.live.lock().unwrap() = Some(live.clone());
+    *app.live.lock().unwrap() = Some((stream::key(&s.hit), live.clone()));
     app.play(player::Cmd::Load(id, player::From::Net(live)));
     Ok(true)
 }
@@ -287,7 +295,8 @@ fn setup(h: &AppHandle) -> anyhow::Result<Arc<App>> {
         dir,
     });
     jobs::start(app.clone());
-    sources::ytdlp::tidy();
+    let a = app.clone();
+    thread::spawn(move || loop { thread::sleep(Duration::from_secs(60)); sources::ytdlp::tidy(); a.links.tidy() });
     let a = app.clone();
     thread::spawn(move || {
         a.tools.setup(|p| a.emit("tools", p.clone()));

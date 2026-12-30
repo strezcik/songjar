@@ -1,5 +1,5 @@
 //! The Internet Archive's netlabel collection: free to download, no helper programs needed.
-use super::{Source, clock, link};
+use super::{LONGEST, Source, clock, link};
 use crate::{library::Hit, net, tools::Tools};
 use anyhow::Result;
 use serde_json::Value;
@@ -31,6 +31,7 @@ impl Source for Archive {
         });
         let mut hits: Vec<Hit> = lists.concat();
         hits.sort_by_key(|h| { let t = format!("{} {}", h.title, h.artist).to_lowercase(); std::cmp::Reverse(words.iter().filter(|w| t.contains(w.as_str())).count()) });
+        hits.retain(|h| h.secs <= LONGEST);
         hits.truncate(15);
         Ok(hits)
     }

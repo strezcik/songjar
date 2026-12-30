@@ -127,6 +127,8 @@ const drawSongs = () => {
 
 /* search: your own songs first, then each source as its answer arrives */
 const sourceList = () => [...S.sources.filter(s => S.settings.sources.includes(s.id)).map(s => ({ name: s.name, run: q => invoke('search', { source: s.id, query: q }) })), ...ext.sources];
+/* longer than this is usually a mix or a loop. Your own songs are always shown */
+const LONGEST = 600;
 const search = async () => {
   const q = $('q').value.trim(), t = ++token;
   if (!q) { if (view.kind === 'search') go({ kind: 'home' }); return; }
@@ -135,18 +137,18 @@ const search = async () => {
   found = [{ name: 'Your songs', hits: mine }, ...sourceList().map(s => ({ name: s.name, run: s.run, hits: null }))];
   view = { kind: 'search' }; draw(); $('view').scrollTop = 0;
   found.slice(1).forEach(async f => {
-    try { f.hits = await f.run(q); } catch (e) { f.hits = []; f.error = String(e?.message || e); }
+    try { f.hits = (await f.run(q)).filter(h => !(h.secs > LONGEST)); } catch (e) { f.hits = []; f.error = String(e?.message || e); }
     if (t !== token || view.kind !== 'search') return;
     drawSearch();
     // the top results are the likeliest clicks, so they get ready once the typing has stopped
-    if (f === found.slice(1).find(x => x.hits?.length)) setTimeout(async () => { for (const h of f.hits.slice(0, 3)) { if (t !== token || view.kind !== 'search') return; await ready(h); } }, 500);
+    if (f === found.slice(1).find(x => x.hits?.length)) { const next = f.hits.slice(0, 6), work = async () => { while (next.length && t === token && view.kind === 'search') await ready(next.shift()); }; setTimeout(() => { work(); work(); }, 150); }
   });
 };
 const known = h => h.id ? h : [...songs.values()].find(x => x.source === h.source && x.key === h.key);
 const asHit = h => ({ source: h.source, key: h.key, title: h.title, artist: h.artist || '', album: h.album || '', secs: Math.round(h.secs) || 0, cover: h.cover || '' });
 /* finds out where a song can be heard before it's clicked, so it starts sooner */
 const asked = new Map();
-const ready = h => { const k = `${h.source}:${h.key}`; if (!h.key || h.path || h.source === 'file' || Date.now() - (asked.get(k) || 0) < 3e6) return; asked.set(k, Date.now()); return invoke('prepare', { hit: asHit(h) }).catch(() => {}); };
+const ready = h => { const k = `${h.source}:${h.key}`; if (!h.key || h.path || h.source === 'file' || Date.now() - (asked.get(k) || 0) < 5e5) return; asked.set(k, Date.now()); return invoke('prepare', { hit: asHit(h) }).then(ok => { if (!ok) asked.delete(k); }, () => asked.delete(k)); };
 const drawSearch = () => {
   shown = found.flatMap(f => f.hits || []).map(s => known(s) || s);
   let i = 0;
@@ -327,7 +329,7 @@ $('w-min').onclick = () => win.minimize(); $('w-max').onclick = () => win.toggle
 const drawMax = async () => { const m = await win.isMaximized(); $('w-max').setAttribute('aria-label', m ? 'Restore' : 'Maximise'); $('w-max').firstElementChild.innerHTML = m ? '<rect x="1.500" y="3.500" width="7" height="7" rx="1.300"/><path d="M4 1.500h5a1.500 1.500 0 0 1 1.500 1.500v5"/>' : '<rect x="2" y="2" width="8" height="8" rx="1.500"/>'; };
 win.onResized(() => { clearTimeout(drawMax.t); drawMax.t = setTimeout(drawMax, 80); }); drawMax();
 $('cozy').onclick = () => { set({ cozy: !S.settings.cozy }); applyTheme(); if (view.kind === 'settings') refresh(); };
-let typing; $('q').oninput = () => { clearTimeout(typing); typing = setTimeout(search, 450); };
+let typing; $('q').oninput = () => { clearTimeout(typing); typing = setTimeout(search, 300); };
 $('q').onkeydown = e => { if (e.key === 'Enter') { clearTimeout(typing); search(); } if (e.key === 'Escape') { $('q').value = ''; search(); } };
 $('play').onclick = toggle; $('next').onclick = () => step(1); $('prev').onclick = () => step(-1);
 $('shuffle').onclick = () => { shuffle = !shuffle; $('shuffle').setAttribute('aria-pressed', shuffle); if (shuffle && queue.length) { const rest = queue.splice(qi + 1); mix(rest); queue.push(...rest); } };
@@ -379,7 +381,7 @@ V.onclick = async e => {
 };
 V.ondblclick = e => { const r = rowOf(e); if (r && !e.target.closest('button')) playRow(r); };
 V.oncontextmenu = e => { const r = rowOf(e); if (r?.s) { e.preventDefault(); (r.s.kept ? songMenu : addMenu)(r.s, e.clientX, e.clientY); } };
-let hover; V.onpointerover = e => { const r = rowOf(e); clearTimeout(hover); if (r?.s) hover = setTimeout(() => ready(r.s), 220); };
+let hover; V.onpointerover = e => { const r = rowOf(e); clearTimeout(hover); if (r?.s) hover = setTimeout(() => ready(r.s), 120); };
 V.addEventListener('pointerleave', () => clearTimeout(hover));
 V.oninput = e => {
   const t = e.target;
@@ -393,7 +395,7 @@ V.onchange = async e => {
 };
 V.onkeydown = e => { if (e.key === 'Enter' && e.target.id === 'name') e.target.blur(); if (e.key === 'Enter' && e.target.id === 'modname') acts.newmod(); };
 /* a file without a picture inside falls back to the one from the internet, then to none */
-const noArt = ({ target: i }) => { if (i.tagName !== 'IMG') return; const u = i.dataset.else; if (u) { delete i.dataset.else; i.src = u; } else i.remove(); };
+const noArt = ({ target: i }) => { if (i.tagName !== 'IMG') return; const u = i.dataset.else; if (u) { delete i.dataset.else; i.src = u; } else if (i.src.startsWith('https:') && !i.dataset.again) { i.dataset.again = 1; const src = i.src; i.style.visibility = 'hidden'; setTimeout(() => { i.style.visibility = ''; i.src = src; }, 1500); } else i.remove(); };
 V.addEventListener('error', noArt, true); $('np').addEventListener('error', noArt, true);
 $('tools').onclick = e => { if (e.target.dataset.a === 'retry') invoke('tools_retry'); };
 

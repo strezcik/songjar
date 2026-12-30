@@ -1,6 +1,6 @@
 [package]
 name = "songjar"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A music player that keeps your songs on your own computer"
 license = "MIT"

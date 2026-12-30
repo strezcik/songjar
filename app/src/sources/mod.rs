@@ -9,6 +9,9 @@ use crate::{library::Hit, tools::Tools};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
+/// Anything longer, in seconds, is usually a mix or a loop, so search leaves it out.
+pub const LONGEST: u32 = 600;
+
 /// Where a song can be streamed from. YouTube opens some links only a few seconds after giving
 /// them out: `from` is that moment, in seconds since 1970.
 #[derive(Clone, Debug, PartialEq)]

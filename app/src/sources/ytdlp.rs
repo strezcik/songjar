@@ -1,6 +1,6 @@
 //! Finds the audio of YouTube songs with yt-dlp, the program inside spotDL.
-//! Two copies are kept running while they're needed: one for songs that were clicked, and one that
-//! looks songs up early, so a click never has to wait behind a guess.
+//! Three copies are kept running while they're needed: one for songs that were clicked, and two that
+//! look songs up early, so a click never has to wait behind a guess.
 use super::{Link, spotdl::quiet};
 use crate::tools::Paths;
 use anyhow::{Context, Result, bail};
@@ -13,8 +13,18 @@ struct Helper { child: Child, ask: ChildStdin, said: Receiver<String>, exe: Path
 /// yt-dlp also stops by itself when Songjar closes, because its input ends.
 impl Drop for Helper { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 
-static HELPERS: [Mutex<Option<Helper>>; 2] = [Mutex::new(None), Mutex::new(None)];
-fn helper(early: bool) -> MutexGuard<'static, Option<Helper>> { HELPERS[early as usize].lock().unwrap_or_else(|e| e.into_inner()) }
+static HELPERS: [Mutex<Option<Helper>>; 3] = [const { Mutex::new(None) }; 3];
+fn helper(early: bool) -> MutexGuard<'static, Option<Helper>> {
+    if early && let Ok(h) = HELPERS[1].try_lock() { return h }
+    HELPERS[if early { 2 } else { 0 }].lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Each new version of YouTube's player leaves a file of about 5 MB behind. The newest three stay.
+fn clean(dir: PathBuf) {
+    let mut v: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    v.sort();
+    for (_, p) in v.iter().rev().skip(3) { let _ = fs::remove_file(p); }
+}
 
 fn listen(from: impl Read + Send + 'static, to: Sender<String>) {
     thread::spawn(move || {
@@ -31,6 +41,7 @@ fn start(t: &Paths) -> Result<Helper> {
     let dir = plugins.join("songjar/yt_dlp_plugins/extractor");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join("songjar.py"), include_str!("ytdlp_plugin.py"))?;
+    clean(t.bin.join("cache/challenge-solver"));
     let mut cmd = Command::new(&t.ytdlp);
     cmd.args(["--ignore-config", "--no-warnings", "--ignore-errors", "--lazy-playlist"]).arg("--plugin-dirs").arg(plugins).arg("--cache-dir").arg(t.bin.join("cache"))
         .arg("--js-runtimes").arg(format!("deno:{}", t.bin.join(if cfg!(windows) { "deno.exe" } else { "deno" }).display()))
@@ -85,10 +96,7 @@ fn answer(line: &str, key: &str) -> Option<Result<Link, String>> {
 
 /// Closes helpers nobody has needed for a while, to give their memory back.
 pub fn tidy() {
-    thread::spawn(|| loop {
-        thread::sleep(Duration::from_secs(60));
-        for h in &HELPERS { if let Ok(mut h) = h.try_lock() && h.as_ref().is_some_and(|h| h.used.elapsed() > IDLE) { *h = None } }
-    });
+    for h in &HELPERS { if let Ok(mut h) = h.try_lock() && h.as_ref().is_some_and(|h| h.used.elapsed() > IDLE) { *h = None } }
 }
 
 #[cfg(test)]

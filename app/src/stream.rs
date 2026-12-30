@@ -2,7 +2,7 @@
 //! never written to disk, so listening to something doesn't mean saving it.
 use crate::{library::Hit, net, sources::{self, Link}, tools::Tools};
 use anyhow::{Context, Result, bail};
-use std::{collections::HashMap, io::{self, Read, Seek, SeekFrom}, sync::{Arc, Condvar, Mutex, atomic::{AtomicUsize, Ordering}}, thread, time::{Duration, Instant}};
+use std::{collections::{HashMap, VecDeque}, io::{self, Read, Seek, SeekFrom}, sync::{Arc, Condvar, Mutex, atomic::{AtomicUsize, Ordering}}, thread, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 /// YouTube slows down big requests, so the song is asked for in pieces.
 const PIECE: u64 = 1 << 20;
@@ -64,6 +64,8 @@ impl Stream {
         }
     }
 
+    fn usable(&self) -> bool { let s = self.s.lock().unwrap(); s.error.is_none() && !s.cancelled }
+    fn size(&self) -> usize { self.s.lock().unwrap().data.len() }
     /// Stops the download and wakes anything waiting for more of it.
     pub fn cancel(&self) { self.s.lock().unwrap().cancelled = true; self.cv.notify_all(); }
     pub fn len(&self) -> u64 { self.s.lock().unwrap().total.unwrap_or(0) }
@@ -102,11 +104,19 @@ impl Seek for Reader {
 }
 
 type Slot = Arc<Mutex<Option<(Instant, Link)>>>;
+/// Songs that are kept ready, and how much memory they may take together.
+const READY: usize = 14;
+const ROOM: usize = 100 << 20;
+const IDLE: Duration = Duration::from_secs(600);
+
+struct Ready { key: String, stream: Arc<Stream>, since: Instant }
 /// Remembers where songs can be streamed from, because finding out takes a few seconds.
 #[derive(Default)]
-pub struct Links { known: Mutex<HashMap<String, Slot>>, early: AtomicUsize }
+pub struct Links { known: Mutex<HashMap<String, Slot>>, early: AtomicUsize, ready: Mutex<VecDeque<Ready>> }
+pub fn key(h: &Hit) -> String { format!("{}:{}", h.source, h.key) }
+pub fn seconds() -> f64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
 impl Links {
-    fn slot(&self, h: &Hit) -> Slot { self.known.lock().unwrap().entry(format!("{}:{}", h.source, h.key)).or_default().clone() }
+    fn slot(&self, h: &Hit) -> Slot { self.known.lock().unwrap().entry(key(h)).or_default().clone() }
     pub fn get(&self, h: &Hit, tools: &Tools, early: bool) -> Result<Link> {
         // holding the lock means a click on a song that is already being looked up just waits for that
         let slot = self.slot(h);
@@ -117,11 +127,37 @@ impl Links {
         Ok(link)
     }
     pub fn forget(&self, h: &Hit) { *self.slot(h).lock().unwrap_or_else(|e| e.into_inner()) = None }
-    /// Looks a song up before anyone has clicked it. At most two at a time.
-    pub fn prepare(&self, h: &Hit, tools: &Tools) {
-        if self.early.fetch_add(1, Ordering::SeqCst) < 2 { let _ = self.get(h, tools, true); }
+    /// Looks a song up before anyone has clicked it. Returns nothing if there's too much to do already.
+    pub fn prepare(&self, h: &Hit, tools: &Tools) -> Option<Link> {
+        let link = if self.early.fetch_add(1, Ordering::SeqCst) < 4 { self.get(h, tools, true).ok() } else { None };
         self.early.fetch_sub(1, Ordering::SeqCst);
+        link
     }
+    /// Fetches a song once its link has opened. All of it, because the decoder looks through the
+    /// whole file before the first sound: this is the difference between 1 second and 0.1.
+    pub fn load(&self, h: &Hit, link: Link) {
+        if self.has(h) { return }
+        thread::sleep(Duration::from_secs_f64((link.from - seconds()).clamp(0.0, 30.0)));
+        if let Ok(s) = Stream::open(&link.url) { self.keep(key(h), s) }
+    }
+    fn has(&self, h: &Hit) -> bool { let k = key(h); self.ready.lock().unwrap().iter().any(|r| r.key == k && r.stream.usable()) }
+    pub fn keep(&self, key: String, stream: Arc<Stream>) {
+        let mut v = self.ready.lock().unwrap();
+        if v.iter().any(|r| r.key == key) { return stream.cancel() }
+        v.push_back(Ready { key, stream, since: Instant::now() });
+        while v.len() > READY || (v.len() > 1 && v.iter().map(|r| r.stream.size()).sum::<usize>() > ROOM) { v.pop_front().unwrap().stream.cancel() }
+    }
+    /// A song that is ready to play at once.
+    pub fn take(&self, h: &Hit) -> Option<Arc<Stream>> {
+        let (k, mut v) = (key(h), self.ready.lock().unwrap());
+        let i = v.iter().position(|r| r.key == k)?;
+        let s = v.remove(i)?.stream;
+        s.usable().then_some(s)
+    }
+    /// The song that was playing: kept for a while if all of it is here, so going back to it is instant.
+    pub fn done_with(&self, key: String, s: Arc<Stream>) { if s.s.lock().unwrap().done { self.keep(key, s) } else { s.cancel() } }
+    /// Gives the memory of songs nobody played back.
+    pub fn tidy(&self) { self.ready.lock().unwrap().retain(|r| { let keep = r.since.elapsed() < IDLE; if !keep { r.stream.cancel() } keep }) }
 }
 
 #[cfg(test)]
@@ -155,6 +191,17 @@ mod tests {
         st.cancel();
         assert!(t.join().unwrap());
         assert_eq!(st.error(), None);
+    }
+    #[test]
+    fn keeps_songs_ready() {
+        let (l, hit) = (Links::default(), |k: usize| Hit { source: "t".into(), key: k.to_string(), ..Default::default() });
+        let all: Vec<_> = (0..READY + 2).map(|i| { let s = Arc::new(Stream::default()); l.keep(key(&hit(i)), s.clone()); s }).collect();
+        assert!(!all[1].usable() && all[2].usable(), "the oldest make room and stop downloading");
+        assert!(l.take(&hit(0)).is_none());
+        let s = l.take(&hit(5)).unwrap();
+        assert!(l.take(&hit(5)).is_none());
+        l.done_with(key(&hit(5)), s.clone());
+        assert!(!s.usable(), "half a song isn't kept");
     }
     #[test]
     fn reads_the_length() { assert_eq!((length("bytes 0-99/1234"), length("bytes 0-99/*")), (Some(1234), None)); }

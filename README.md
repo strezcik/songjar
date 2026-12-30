@@ -4,7 +4,7 @@ A music player that keeps your songs on your own computer. Free, open source, no
 Runs on Windows, macOS and Linux.
 
 - **Search and save.** Songs come through [spotDL](https://github.com/spotDL/spotify-downloader) or the Internet Archive and are stored as ordinary audio files. You can switch sources on and off, and mods can add more.
-- **Listen first.** Click a search result and it plays without being saved. Next carries on through the results, and the plus in the play bar adds the song.
+- **Listen first.** Click a search result and it plays without being saved. Next carries on through the results, and the plus in the play bar adds the song. The top results get ready while you read them, so they start right away. Anything longer than 10 minutes is left out.
 - **Playlists your way.** Any name, any colour, a built-in icon or your own picture. Drag songs to reorder them.
 - **Works offline.** Every song you add is saved, unless you turn that off.
 - **Suggestions made on your computer.** Three sliders decide how they are picked. The history is one text file you can read or delete.
