@@ -104,8 +104,8 @@ const look = async again => {
   if (again) { round++; drawFinds(); }
   try { finds = await invoke('discover', { round, skip }); } catch (e) { console.error(e); finds ??= []; if (again) toast('Couldn’t look for new songs. Are you online?'); }
   looking = false; findsAt = Date.now(); if (view.kind === 'home') drawHome();
-  // the first few get ready right away, so they start as fast as a search result
-  for (const f of (finds || []).slice(0, 3)) { if (waiting) break; await ready(f); }
+  // only looks up where the first two can be heard, which saves the longest wait. Nothing is downloaded yet
+  for (const f of (finds || []).slice(0, 2)) { if (waiting) break; await ready(f, false); }
 };
 const canFind = () => S.settings.discover && S.settings.sources.includes('spotdl');
 const drawFinds = () => {
@@ -162,15 +162,15 @@ const search = async () => {
     try { f.hits = (await f.run(q)).filter(h => !(h.secs > LONGEST)); } catch (e) { f.hits = []; f.error = String(e?.message || e); }
     if (t !== token || view.kind !== 'search') return;
     drawSearch();
-    // the top results are the likeliest clicks, so they get ready once the typing has stopped
-    if (f === found.slice(1).find(x => x.hits?.length)) { const next = f.hits.slice(0, 6), work = async () => { while (next.length && t === token && view.kind === 'search') await ready(next.shift()); }; setTimeout(() => { work(); work(); }, 150); }
+    // the top results are the likeliest clicks, so they're looked up once the typing has stopped. Only the first one is loaded
+    if (f === found.slice(1).find(x => x.hits?.length)) setTimeout(async () => { for (const [i, h] of f.hits.slice(0, 4).entries()) { if (t !== token || view.kind !== 'search') break; await ready(h, !i); } }, 600);
   });
 };
 const known = h => h.id ? h : [...songs.values()].find(x => x.source === h.source && x.key === h.key);
 const asHit = h => ({ source: h.source, key: h.key, title: h.title, artist: h.artist || '', album: h.album || '', secs: Math.round(h.secs) || 0, cover: h.cover || '' });
 /* finds out where a song can be heard before it's clicked, so it starts sooner */
 const asked = new Map();
-const ready = h => { const k = `${h.source}:${h.key}`; if (!h.key || h.path || h.source === 'file' || Date.now() - (asked.get(k) || 0) < 5e5) return; asked.set(k, Date.now()); return invoke('prepare', { hit: asHit(h) }).then(ok => { if (!ok) asked.delete(k); }, () => asked.delete(k)); };
+const ready = (h, audio = true) => { const k = `${audio}:${h.source}:${h.key}`; if (!h.key || h.path || h.source === 'file' || Date.now() - (asked.get(k) || 0) < 5e5) return; asked.set(k, Date.now()); return invoke('prepare', { hit: asHit(h), audio }).then(ok => { if (!ok) asked.delete(k); }, () => asked.delete(k)); };
 const drawSearch = () => {
   shown = found.flatMap(f => f.hits || []).map(s => known(s) || s);
   let i = 0;
@@ -244,8 +244,8 @@ const start = async id => {
 const COMING = 40;
 let cued = 0, more = null, spare = null;
 const after = () => repeat === 2 ? now.id : queue[qi + 1] ?? (repeat === 1 ? queue[0] : 0);
-const cueNext = () => { const id = after() || 0; if (id === cued) return; cued = id; invoke('cue', { id }).catch(e => console.error(e)); };
-const ahead = async () => { if (!repeat && queue.length - qi <= 2) await extend(); const n = songs.get(after()), n2 = !repeat && songs.get(queue[qi + 2]); if (n) await ready(n); if (n2) ready(n2); };
+const cueNext = left => { const id = after() || 0; if (id === cued) return; cued = id; invoke('cue', { id, left }).catch(e => console.error(e)); };
+const ahead = async () => { if (!repeat && queue.length - qi <= 2) await extend(); const n = songs.get(after()), n2 = !repeat && songs.get(queue[qi + 2]); if (n) await ready(n); if (n2) ready(n2, false); };
 /* The queue runs out: similar songs you don't know yet follow. If there are none, the other search results do. */
 const extend = () => {
   const q = queue, seed = songs.get(q[qi]); if (more?.q === q) return more.p;
@@ -303,7 +303,7 @@ listen('player', ({ payload: p }) => {
   }
   const was = now.playing; now = { id: p.id, playing: p.playing, pos: p.pos };
   drawNow(); if (was !== now.playing) markRows();
-  if (p.playing && p.total && p.total - p.pos < COMING) cueNext();
+  if (p.playing && p.total && p.total - p.pos < COMING) cueNext(p.total - p.pos);
 });
 listen('job', async ({ payload: j }) => {
   const s = songs.get(j.id);
@@ -442,7 +442,7 @@ V.onclick = async e => {
 };
 V.ondblclick = e => { const r = rowOf(e); if (r && !e.target.closest('button')) playRow(r); };
 V.oncontextmenu = e => { const r = rowOf(e); if (r?.s) { e.preventDefault(); (r.s.kept ? songMenu : addMenu)(r.s, e.clientX, e.clientY); } };
-let hover; V.onpointerover = e => { const r = rowOf(e); clearTimeout(hover); if (r?.s) hover = setTimeout(() => ready(r.s), 120); };
+let hover; V.onpointerover = e => { const r = rowOf(e); clearTimeout(hover); if (r?.s) hover = setTimeout(() => ready(r.s, false), 250); };
 V.addEventListener('pointerleave', () => clearTimeout(hover));
 V.oninput = e => {
   const t = e.target;

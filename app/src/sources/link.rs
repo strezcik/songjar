@@ -2,7 +2,7 @@
 use super::{Source, is_audio};
 use crate::{library::Hit, net, tools::Tools};
 use anyhow::{Result, bail};
-use std::path::{Path, PathBuf};
+use std::{path::{Path, PathBuf}, thread, time::{Duration, Instant}};
 
 pub struct Link;
 impl Source for Link {
@@ -20,6 +20,8 @@ pub fn fetch(url: &str, dir: &Path) -> Result<PathBuf> {
     let ext = Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or("mp3").to_ascii_lowercase();
     let dest = dir.join(format!("song.{ext}"));
     if !is_audio(&dest) { bail!("that link isn't an audio file Songjar can play") }
-    net::download(url, &dest, None, |_, _| {})?;
+    // 4 Mbit/s: saving is never urgent
+    let start = Instant::now();
+    net::download(url, &dest, None, |done, _| thread::sleep(Duration::from_secs_f64(done as f64 / 500_000.0).saturating_sub(start.elapsed())))?;
     Ok(dest)
 }

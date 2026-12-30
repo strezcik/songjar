@@ -115,10 +115,11 @@ fn song_add(app: S, hit: Hit) -> R<library::Song> {
 fn songs_hear(app: S, hits: Vec<Hit>) -> R<Vec<library::Song>> { hits.iter().take(100).map(|h| app.lib.hear(h).map_err(e)).collect() }
 
 /// Gets a song ready before it is clicked. Answers once it has been looked up;
-/// the audio follows in the background.
+/// with `audio`, the song itself follows slowly in the background.
 #[tauri::command(async)]
-fn prepare(app: S, hit: Hit) -> bool {
+fn prepare(app: S, hit: Hit, audio: bool) -> bool {
     let Some(link) = app.links.prepare(&hit, &app.tools) else { return false };
+    if !audio { return true }
     let app = app.inner().clone();
     thread::spawn(move || app.links.load(&hit, link));
     true
@@ -194,9 +195,11 @@ fn stream_of(app: &App, hit: &Hit, early: bool, wanted: &dyn Fn() -> bool) -> R<
         let l = app.links.get(hit, &app.tools, early)?;
         while l.from > stream::seconds() && wanted() { thread::sleep(Duration::from_millis(60)) }
         if !wanted() { anyhow::bail!("stopped") }
-        stream::Stream::open(&l.url)
+        if early { stream::Stream::begin(&l.url, true) } else { stream::Stream::open(&l.url) }
     };
-    let live = match app.links.take(hit).map_or_else(&open, Ok) {
+    // it may still be loading slowly, so now it hurries, unless this is only the song after this one
+    let taken = |s: Arc<stream::Stream>| { if !early { s.hurry(); s.wait()? } Ok(s) };
+    let live = match app.links.take(hit).map_or_else(&open, taken) {
         // the link may have run out, so ask for a new one once
         Err(_) if wanted() && net::online() => { app.links.forget(hit); open() }
         r => r,
@@ -206,8 +209,10 @@ fn stream_of(app: &App, hit: &Hit, early: bool, wanted: &dyn Fn() -> bool) -> R<
 }
 
 /// Gets the song that follows ready in the player, which blends it in by itself. 0 takes it back.
+/// `left` is how many seconds the current song still has.
 #[tauri::command(async)]
-fn cue(app: S, id: i64) -> R<bool> {
+fn cue(app: S, id: i64, left: f64) -> R<bool> {
+    let since = std::time::Instant::now();
     let (turn, mine) = (app.turn.load(Ordering::SeqCst), app.uncue());
     app.play(player::Cmd::Uncue);
     if id == 0 { return Ok(false) }
@@ -220,7 +225,11 @@ fn cue(app: S, id: i64) -> R<bool> {
     let same = app.live.lock().unwrap().as_ref().filter(|l| l.0 == key && l.1.usable()).map(|l| l.1.clone());
     let live = match same { Some(l) => l, None => match stream_of(&app, &s.hit, true, &wanted)? { Some(l) => l, None => return Ok(false) } };
     // the player must not wait for the internet while another song is on
-    while !live.done() && live.usable() && wanted() { thread::sleep(Duration::from_millis(50)) }
+    while !live.done() && live.usable() && wanted() {
+        // there's hardly any time left to be gentle
+        if left - since.elapsed().as_secs_f64() < 22.0 { live.hurry() }
+        thread::sleep(Duration::from_millis(50))
+    }
     if !live.done() || !wanted() { return Ok(false) }
     *app.cued.lock().unwrap() = Some((key, live.clone()));
     app.play(player::Cmd::Cue(id, player::From::Net(live), secs));

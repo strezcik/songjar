@@ -1,4 +1,4 @@
-//! The queue that saves songs to disk, two at a time.
+//! The queue that saves songs to disk, one at a time, so the internet stays usable for everything else.
 use crate::{App, sources, tags};
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -40,19 +40,16 @@ impl Jobs {
 }
 
 pub fn start(app: Arc<App>) {
-    for _ in 0..2 {
-        let app = app.clone();
-        thread::spawn(move || loop {
-            let id = app.jobs.next();
-            app.emit("job", Job::new(id, "saving"));
-            let r = save(&app, id);
-            app.jobs.q.lock().unwrap().busy.remove(&id);
-            app.emit("job", match r {
-                Ok(secs) => Job { secs: Some(secs), ..Job::new(id, "saved") },
-                Err(e) => Job { error: Some(format!("{e:#}")), ..Job::new(id, "failed") },
-            });
+    thread::spawn(move || loop {
+        let id = app.jobs.next();
+        app.emit("job", Job::new(id, "saving"));
+        let r = save(&app, id);
+        app.jobs.q.lock().unwrap().busy.remove(&id);
+        app.emit("job", match r {
+            Ok(secs) => Job { secs: Some(secs), ..Job::new(id, "saved") },
+            Err(e) => Job { error: Some(format!("{e:#}")), ..Job::new(id, "failed") },
         });
-    }
+    });
 }
 
 fn save(app: &App, id: i64) -> Result<u32> {

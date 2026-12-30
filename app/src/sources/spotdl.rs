@@ -34,9 +34,12 @@ impl Source for SpotDl {
             "song_id": hit.key, "explicit": false, "publisher": "", "url": url, "isrc": null, "cover_url": null, "copyright_text": null,
             "download_url": url, "album_id": ""}]);
         fs::write(dir.join("song.spotdl"), info.to_string())?;
-        // m4a is what YouTube has, so it's saved untouched. A few songs only work as mp3
+        // m4a is what YouTube has, so it's saved untouched. YouTube sometimes says no for a moment, so
+        // that gets a second try. A few songs only work as mp3
         let mut last = String::new();
-        for format in [&["--format", "m4a", "--bitrate", "disable"][..], &["--format", "mp3"]] {
+        let m4a = &["--format", "m4a", "--bitrate", "disable"][..];
+        for (i, format) in [m4a, m4a, &["--format", "mp3"]].into_iter().enumerate() {
+            if i > 0 { thread::sleep(Duration::from_secs(4)) }
             last = run(&t, dir, format)?;
             // spotDL reports success even when it failed, so only the file counts
             let made = fs::read_dir(dir)?.flatten().map(|e| e.path()).find(|p| is_audio(p) && p.metadata().is_ok_and(|m| m.len() > 10_000));
@@ -100,6 +103,8 @@ fn run(t: &Paths, dir: &Path, format: &[&str]) -> Result<String> {
     let path = env::join_paths(std::iter::once(t.bin.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())))?;
     let mut cmd = Command::new(&t.spotdl);
     cmd.args(["download", "song.spotdl", "--ffmpeg"]).arg(&t.ffmpeg)
+        // 4 Mbit/s: saving is never urgent
+        .args(["--yt-dlp-args", "--limit-rate 500K"])
         .args(["--simple-tui", "--lyrics", "--output", "song.{output-ext}"]).args(format)
         // its config and temp files go in here too, instead of the user's home folder
         .env("PATH", path).env("HOME", dir).env("USERPROFILE", dir).env("PYTHONIOENCODING", "utf-8")
