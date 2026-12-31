@@ -81,7 +81,7 @@ const drawTracks = () => {
   const q = $('q').value.trim().toLowerCase(), l = lists[cur];
   const s = q ? T.filter(x => (x.t + ' ' + x.a).toLowerCase().includes(q)) : l.s.map(i => T[i]);
   $('tracks').innerHTML = s.map(x => `<li class="${x === song ? 'on' : ''}"><button class="t" data-i="${x.i}"><b>${esc(x.t)}</b><span>${esc(x.a)}</span></button>${q && !l.s.includes(x.i) ? `<button class="add" data-i="${x.i}">Add</button>` : ''}<button class="sv ${x.saved ? 'ok' : ''} ${busy.has(x.i) ? 'dl' : ''}" data-i="${x.i}" aria-label="${x.saved ? 'Saved. Remove' : 'Save'} ${esc(x.t)}">${x.saved ? OK : DOWN}</button></li>`).join('')
-    || `<li class="empty">${q ? 'Nothing here by that name. Try “rain” or “Marla”.' : 'Empty so far. Search for a song and press Add.'}</li>`;
+    || `<li class="empty">${q ? 'Nothing here by that name. Try “wipers” or “Marla”.' : 'Empty so far. Search for a song and press Add.'}</li>`;
   const left = l.s.filter(i => !T[i].saved).length, n = l.s.length;
   $('meta').textContent = `${n} ${n === 1 ? 'song' : 'songs'}${n ? left ? `, ${n - left} saved offline` : ', all saved offline' : ''}`;
   $('saveall').textContent = 'Save all'; $('saveall').hidden = !left;

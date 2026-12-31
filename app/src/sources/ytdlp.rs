@@ -1,5 +1,5 @@
 //! Finds the audio of YouTube songs with yt-dlp, the program inside spotDL.
-//! Three copies are kept running while they're needed: one for songs that were clicked, and two that
+//! Four copies are kept running while they're needed: one for songs that were clicked, and three that
 //! look songs up early, so a click never has to wait behind a guess.
 use super::{Link, spotdl::quiet};
 use crate::tools::Paths;
@@ -13,10 +13,10 @@ struct Helper { child: Child, ask: ChildStdin, said: Receiver<String>, exe: Path
 /// yt-dlp also stops by itself when Songjar closes, because its input ends.
 impl Drop for Helper { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 
-static HELPERS: [Mutex<Option<Helper>>; 3] = [const { Mutex::new(None) }; 3];
+static HELPERS: [Mutex<Option<Helper>>; 4] = [const { Mutex::new(None) }; 4];
 fn helper(early: bool) -> MutexGuard<'static, Option<Helper>> {
-    if early && let Ok(h) = HELPERS[1].try_lock() { return h }
-    HELPERS[if early { 2 } else { 0 }].lock().unwrap_or_else(|e| e.into_inner())
+    if early { for h in &HELPERS[1..3] { if let Ok(h) = h.try_lock() { return h } } }
+    HELPERS[if early { 3 } else { 0 }].lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Each new version of YouTube's player leaves a file of about 5 MB behind. The newest three stay.
@@ -66,8 +66,8 @@ fn running<'a>(h: &'a mut Option<Helper>, t: &Paths) -> Result<&'a mut Helper> {
     Ok(h)
 }
 
-/// Starts the helper for clicks ahead of time, for example while someone is searching.
-pub fn warm(t: &Paths) { let _ = running(&mut helper(false), t); }
+/// Starts the helpers ahead of time. One that is busy is running already.
+pub fn warm(t: &Paths) { for h in &HELPERS { if let Ok(mut h) = h.try_lock() { let _ = running(&mut h, t); } } }
 
 pub fn link(t: &Paths, key: &str, early: bool) -> Result<Link> {
     let mut slot = helper(early);

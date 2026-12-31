@@ -56,8 +56,11 @@ impl Source for SpotDl {
 
 fn ask(what: &str, mut body: Value) -> Result<Value> {
     body["context"] = json!({"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20260101.01.00", "hl": "en"}});
-    Ok(net::agent().post(format!("https://music.youtube.com/youtubei/v1/{what}?prettyPrint=false"))
-        .header("origin", "https://music.youtube.com").send_json(body).context("couldn't reach YouTube Music")?.body_mut().read_json()?)
+    let sent = net::agent().post(format!("https://music.youtube.com/youtubei/v1/{what}?prettyPrint=false"))
+        .header("origin", "https://music.youtube.com").send_json(body);
+    // it says this after too many questions. Asking on would only make it last longer
+    if let Err(ureq::Error::StatusCode(403 | 429)) = sent { bail!("YouTube Music is refusing requests from your connection for now. Try again later") }
+    Ok(sent.context("couldn't reach YouTube Music")?.body_mut().read_json()?)
 }
 
 /// The "radio" YouTube Music makes for a song.

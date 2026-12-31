@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 pub struct Find { #[serde(flatten)] pub hit: Hit, pub why: String }
 
 /// The same for "Song", "Song (Live)" and "Song - Remastered", so another version isn't sold as new.
-fn ident(title: &str, artist: &str) -> String {
+pub fn ident(title: &str, artist: &str) -> String {
     let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
     let (t, a) = (title.to_lowercase(), artist.to_lowercase());
     let short = plain(t.split(['(', '[']).next().unwrap_or("").split(" - ").next().unwrap_or(""));

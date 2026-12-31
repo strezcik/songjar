@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Songjar</title>
-<meta name="description" content="Songjar is a free, open source music player for Windows, macOS and Linux. It saves your songs to your computer and has no ads or accounts.">
+<meta name="description" content="Songjar is a free, open source music player for Windows. It saves your songs to your computer and has no ads or accounts.">
 <meta name="theme-color" content="#34191d">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -31,7 +31,7 @@
     <h1>A music player that keeps your songs on your own computer</h1>
     <div>
       <p>Search for a song, put it in a playlist, and Songjar saves the file. It still plays when the wifi doesn’t. Free, open source, no ads, no account.</p>
-      <p class="row"><a class="btn" href="#download" id="heroBtn">Download</a> <span id="heroNote">Windows, macOS and Linux</span></p>
+      <p class="row"><a class="btn" href="#download" id="heroBtn">Download</a> <span id="heroNote">Windows for now, macOS and Linux later</span></p>
     </div>
   </section>
   <div class="shelf" id="shelf" role="group" aria-label="Five playlists as jars. Open one to hear it."></div>
@@ -102,7 +102,7 @@
   <div class="wrap">
     <div class="head">
       <h2>Change anything you don’t like</h2>
-      <p>A theme is one CSS file. Edit this one and the player next to it changes, and so does the app further up. Bigger mods can add pages, buttons and music sources. The app will ship with a starter template that has one of each.</p>
+      <p>A theme is one CSS file. Edit this one and the player next to it changes, and so does the app further up. Bigger mods can add pages, buttons and music sources. The app can make you a starter mod that has one of each.</p>
     </div>
     <div class="edit">
       <div class="code">
@@ -123,10 +123,10 @@
 <section class="wrap" id="download">
   <div class="head">
     <h2>Download Songjar</h2>
-    <p id="relnote">There’s no build to download yet. Songjar is still in the works, and this page describes what the first version will do.</p>
+    <p id="relnote">Looking for the newest version…</p>
   </div>
   <ul class="os" id="os"></ul>
-  <p class="fine">Songjar is written in Rust, so it starts quickly and stays small in memory. When it opens it asks GitHub if there’s a newer version, installs it and opens it. Without internet it skips that and just starts. You can turn it off.</p>
+  <p class="fine">Songjar is written in Rust, so it starts quickly and stays small in memory. To update, download the newest version here and install it over the old one.</p>
 </section>
 
 <section class="wrap" id="questions">
@@ -136,6 +136,7 @@
   <details><summary>Do I need to install anything else?</summary><p>No. The first time it opens, Songjar fetches the tools it needs, about 145 MB, and checks that nobody has tampered with them. After that it’s ready.</p></details>
   <details><summary>What’s the catch, if it’s free?</summary><p>There isn’t a company behind it. The source code is public, so anyone can check what it does, fix it or make their own version.</p></details>
   <details><summary>Do I need a Spotify account?</summary><p>No. Songjar isn’t connected to Spotify, and it isn’t made or approved by them.</p></details>
+  <details><summary>Can I bring my Spotify playlists?</summary><p>Yes. Paste the link to a public playlist or album, and Songjar finds the songs on YouTube Music. Spotify only shows the first 100 songs without a login. For longer or private playlists, use a CSV file with the song names.</p></details>
   <details><summary>Can I use music files I already have?</summary><p>Yes. Point it at a folder and those songs show up next to everything else.</p></details>
   <details><summary>What does cozy mode do?</summary><p>It dims the lights. You get warmer colours, softer corners and some weather outside the window. It’s off until you turn it on.</p></details>
   </div>

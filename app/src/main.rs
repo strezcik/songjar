@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod copy;
 mod discover;
 mod history;
 mod jobs;
@@ -91,11 +92,7 @@ fn load(app: S) -> R<Value> {
 }
 
 #[tauri::command(async)]
-fn search(app: S, source: String, query: String) -> R<Vec<Hit>> {
-    if source == "spotdl" && app.tools.phase() == tools::Phase::Ready {
-        let app = app.inner().clone();
-        thread::spawn(move || if let Ok(t) = app.tools.wait() { sources::ytdlp::warm(&t) });
-    }
+fn search(source: String, query: String) -> R<Vec<Hit>> {
     let mut hits = sources::get(&source).ok_or("no such source")?.search(query.trim()).map_err(e)?;
     hits.retain(|h| h.secs <= sources::LONGEST);
     Ok(hits)
@@ -110,18 +107,32 @@ fn song_add(app: S, hit: Hit) -> R<library::Song> {
     Ok(s)
 }
 
+/// The songs of a Spotify playlist: from its link, or from a CSV file.
+#[tauri::command(async)]
+fn copy_read(link: Option<String>, file: Option<PathBuf>) -> R<copy::List> {
+    match file { Some(f) => copy::read_file(&f), None => copy::read(&link.unwrap_or_default()) }.map_err(e)
+}
+#[tauri::command(async)]
+fn copy_find(song: copy::Wish) -> R<Option<Hit>> { copy::find(&song).map_err(e) }
+
+/// Someone is about to search, so the helpers that look songs up start already.
+#[tauri::command(async)]
+fn warm(app: S) {
+    let on = app.settings.lock().unwrap().sources.iter().any(|s| s == "spotdl");
+    if on && app.tools.phase() == tools::Phase::Ready && let Ok(t) = app.tools.wait() { sources::ytdlp::warm(&t) }
+}
+
 /// Gives search results an id, so they can be played without adding them.
 #[tauri::command(async)]
 fn songs_hear(app: S, hits: Vec<Hit>) -> R<Vec<library::Song>> { hits.iter().take(100).map(|h| app.lib.hear(h).map_err(e)).collect() }
 
 /// Gets a song ready before it is clicked. Answers once it has been looked up;
-/// with `audio`, the song itself follows slowly in the background.
+/// its first seconds follow slowly in the background.
 #[tauri::command(async)]
-fn prepare(app: S, hit: Hit, audio: bool) -> bool {
+fn prepare(app: S, hit: Hit) -> bool {
     let Some(link) = app.links.prepare(&hit, &app.tools) else { return false };
-    if !audio { return true }
     let app = app.inner().clone();
-    thread::spawn(move || app.links.load(&hit, link));
+    thread::spawn(move || { let again = again(&app, &hit); app.links.load(&hit, link, again) });
     true
 }
 
@@ -188,14 +199,20 @@ fn file(app: &App, s: &library::Song) -> R<Option<PathBuf>> {
     Ok(None)
 }
 
+/// For a song that stops loading halfway: asks for a new link to it.
+fn again(app: &Arc<App>, hit: &Hit) -> stream::Renew {
+    let (app, hit) = (app.clone(), hit.clone());
+    Box::new(move |early| { app.links.forget(&hit); app.links.get(&hit, &app.tools, early) })
+}
+
 /// Opens a song from the internet. Gives nothing once `wanted` says no: clicking something else
 /// meanwhile means this one is never started.
-fn stream_of(app: &App, hit: &Hit, early: bool, wanted: &dyn Fn() -> bool) -> R<Option<Arc<stream::Stream>>> {
+fn stream_of(app: &Arc<App>, hit: &Hit, early: bool, wanted: &dyn Fn() -> bool) -> R<Option<Arc<stream::Stream>>> {
     let open = || {
         let l = app.links.get(hit, &app.tools, early)?;
         while l.from > stream::seconds() && wanted() { thread::sleep(Duration::from_millis(60)) }
         if !wanted() { anyhow::bail!("stopped") }
-        if early { stream::Stream::begin(&l.url, true) } else { stream::Stream::open(&l.url) }
+        if early { stream::Stream::begin(&l.url, true, again(app, hit)) } else { stream::Stream::open(&l.url, again(app, hit)) }
     };
     // it may still be loading slowly, so now it hurries, unless this is only the song after this one
     let taken = |s: Arc<stream::Stream>| { if !early { s.hurry(); s.wait()? } Ok(s) };
@@ -225,12 +242,16 @@ fn cue(app: S, id: i64, left: f64) -> R<bool> {
     let same = app.live.lock().unwrap().as_ref().filter(|l| l.0 == key && l.1.usable()).map(|l| l.1.clone());
     let live = match same { Some(l) => l, None => match stream_of(&app, &s.hit, true, &wanted)? { Some(l) => l, None => return Ok(false) } };
     // the player must not wait for the internet while another song is on
+    live.rest();
     while !live.done() && live.usable() && wanted() {
         // there's hardly any time left to be gentle
-        if left - since.elapsed().as_secs_f64() < 22.0 { live.hurry() }
+        let left = left - since.elapsed().as_secs_f64();
+        if left < 45.0 { live.hurry() }
+        // better to start with only its beginning than not to blend at all
+        if left < 20.0 && live.begun() { break }
         thread::sleep(Duration::from_millis(50))
     }
-    if !live.done() || !wanted() { return Ok(false) }
+    if !live.begun() || !live.usable() || !wanted() { return Ok(false) }
     *app.cued.lock().unwrap() = Some((key, live.clone()));
     app.play(player::Cmd::Cue(id, player::From::Net(live), secs));
     Ok(true)
@@ -439,7 +460,7 @@ fn main() {
         })
         .setup(|a| { let app = setup(a.handle())?; a.manage(app); Ok(()) })
         .invoke_handler(tauri::generate_handler![
-            load, search, songs_hear, prepare, song_add, song_remove, song_unsave, save, playlist_new, playlist_edit, playlist_delete, playlist_set, play, cue, control, log, suggest, similar, discover,
+            load, search, warm, copy_read, copy_find, songs_hear, prepare, song_add, song_remove, song_unsave, save, playlist_new, playlist_edit, playlist_delete, playlist_set, play, cue, control, log, suggest, similar, discover,
             history_clear, settings_set, import, show, tools_retry, update_check, update_now, mods_list, mod_code, mod_new, mods_stamp, fetch_json
         ])
         .build(tauri::generate_context!())

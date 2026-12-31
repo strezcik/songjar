@@ -104,8 +104,6 @@ const look = async again => {
   if (again) { round++; drawFinds(); }
   try { finds = await invoke('discover', { round, skip }); } catch (e) { console.error(e); finds ??= []; if (again) toast('Couldn’t look for new songs. Are you online?'); }
   looking = false; findsAt = Date.now(); if (view.kind === 'home') drawHome();
-  // only looks up where the first two can be heard, which saves the longest wait. Nothing is downloaded yet
-  for (const f of (finds || []).slice(0, 2)) { if (waiting) break; await ready(f, false); }
 };
 const canFind = () => S.settings.discover && S.settings.sources.includes('spotdl');
 const drawFinds = () => {
@@ -151,9 +149,11 @@ const drawSongs = () => {
 const sourceList = () => [...S.sources.filter(s => S.settings.sources.includes(s.id)).map(s => ({ name: s.name, run: q => invoke('search', { source: s.id, query: q }) })), ...ext.sources];
 /* longer than this is usually a mix or a loop. Your own songs are always shown */
 const LONGEST = 600;
+const SPOTIFY = /^(https?:\/\/)?open\.spotify\.com\/|^spotify:/i;
 const search = async () => {
   const q = $('q').value.trim(), t = ++token;
   if (!q) { if (view.kind === 'search') go({ kind: 'home' }); return; }
+  if (SPOTIFY.test(q)) return go({ kind: 'copy', link: q });
   const words = q.toLowerCase().split(/\s+/);
   const mine = kept().filter(s => { const x = `${s.title} ${s.artist} ${s.album}`.toLowerCase(); return words.every(w => x.includes(w)); }).slice(0, 8);
   found = [{ name: 'Your songs', hits: mine }, ...sourceList().map(s => ({ name: s.name, run: s.run, hits: null }))];
@@ -162,15 +162,28 @@ const search = async () => {
     try { f.hits = (await f.run(q)).filter(h => !(h.secs > LONGEST)); } catch (e) { f.hits = []; f.error = String(e?.message || e); }
     if (t !== token || view.kind !== 'search') return;
     drawSearch();
-    // the top results are the likeliest clicks, so they're looked up once the typing has stopped. Only the first one is loaded
-    if (f === found.slice(1).find(x => x.hits?.length)) setTimeout(async () => { for (const [i, h] of f.hits.slice(0, 4).entries()) { if (t !== token || view.kind !== 'search') break; await ready(h, !i); } }, 600);
   });
 };
 const known = h => h.id ? h : [...songs.values()].find(x => x.source === h.source && x.key === h.key);
 const asHit = h => ({ source: h.source, key: h.key, title: h.title, artist: h.artist || '', album: h.album || '', secs: Math.round(h.secs) || 0, cover: h.cover || '' });
 /* finds out where a song can be heard before it's clicked, so it starts sooner */
-const asked = new Map();
-const ready = (h, audio = true) => { const k = `${audio}:${h.source}:${h.key}`; if (!h.key || h.path || h.source === 'file' || Date.now() - (asked.get(k) || 0) < 5e5) return; asked.set(k, Date.now()); return invoke('prepare', { hit: asHit(h), audio }).then(ok => { if (!ok) asked.delete(k); }, () => asked.delete(k)); };
+const asked = new Map(), HOUR = 3e6;
+const ready = h => { const k = `${h.source}:${h.key}`; if (!h.key || h.path || h.source === 'file' || Date.now() - (asked.get(k) || 0) < HOUR) return; asked.set(k, Date.now()); return invoke('prepare', { hit: asHit(h) })
+  // if it didn't work, it isn't tried again for a minute
+  .then(ok => ok, () => false).then(ok => { if (!ok) asked.set(k, Date.now() - HOUR + 6e4); return ok; }); };
+/* The songs on screen get ready, three at a time. Scrolling past songs doesn't load them: it waits for a
+   pause, and what has left the screen by then is no longer wanted. */
+let wanted = [], workers = 0, fails = 0, calm = 0;
+const work = async () => { workers++; while (wanted.length) {
+  // nothing works: YouTube refuses or the internet is gone, so leave it alone for ten minutes
+  if (await ready(wanted.shift()) === false) { if (++fails >= 4) { fails = 0; calm = Date.now() + 6e5; wanted = []; } } else fails = 0;
+} workers--; };
+const onScreen = () => {
+  const box = $('view').getBoundingClientRect(), on = li => { const r = li.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; };
+  wanted = document.hidden || Date.now() < calm ? [] : [...document.querySelectorAll('#view .tracks li')].filter(on).map(songOf).filter(Boolean);
+  while (workers < 3 && wanted.length) work();
+};
+const glance = () => { clearTimeout(glance.t); glance.t = setTimeout(onScreen, 300); };
 const drawSearch = () => {
   shown = found.flatMap(f => f.hits || []).map(s => known(s) || s);
   let i = 0;
@@ -210,7 +223,7 @@ const drawPage = () => {
   $('view').innerHTML = `<div class="sec"><h1>${esc(p.name)}</h1></div><div class="modpage"></div>`;
   try { p.draw($('view').querySelector('.modpage')); } catch (e) { toast(`${p.name}: ${e.message}`); }
 };
-const draw = () => { drawSide(); ({ home: () => { $('view').innerHTML = ''; return drawHome(); }, list: drawList, songs: drawSongs, search: drawSearch, settings: drawSettings, page: drawPage })[view.kind](); };
+const draw = () => { drawSide(); ({ home: () => { $('view').innerHTML = ''; return drawHome(); }, list: drawList, songs: drawSongs, search: drawSearch, settings: drawSettings, page: drawPage, copy: drawCopy })[view.kind](); };
 /* after a change: redraws without losing the place on the page */
 const refresh = () => { const y = $('view').scrollTop; if (view.kind === 'home') { drawSide(); $('view').innerHTML = ''; drawHome().then(() => $('view').scrollTop = y); } else { draw(); $('view').scrollTop = y; } };
 
@@ -241,11 +254,16 @@ const start = async id => {
 };
 /* What comes after this song. It gets ready as soon as this one starts, and shortly before the end
    the player is given it, so it can blend the two by itself. */
-const COMING = 40;
+const COMING = 75;
 let cued = 0, more = null, spare = null;
 const after = () => repeat === 2 ? now.id : queue[qi + 1] ?? (repeat === 1 ? queue[0] : 0);
-const cueNext = left => { const id = after() || 0; if (id === cued) return; cued = id; invoke('cue', { id, left }).catch(e => console.error(e)); };
-const ahead = async () => { if (!repeat && queue.length - qi <= 2) await extend(); const n = songs.get(after()), n2 = !repeat && songs.get(queue[qi + 2]); if (n) await ready(n); if (n2) ready(n2, false); };
+const cueNext = left => { const id = after() || 0; if (id === cued) return; cued = id; invoke('cue', { id, left }).catch(e => {
+  console.error(e); if (cued !== id) return;
+  // YouTube doesn't give out this song at all, so the one after it is next
+  if (!repeat && queue[qi + 1] === id && /wouldn’t play it/.test(e)) { queue.splice(qi + 1, 1); cued = 0; ahead(); }
+  else setTimeout(() => { if (cued === id) cued = 0; }, 8000);
+}); };
+const ahead = async () => { if (!repeat && queue.length - qi <= 2) await extend(); const n = songs.get(after()), n2 = !repeat && songs.get(queue[qi + 2]); if (n) await ready(n); if (n2) ready(n2); };
 /* The queue runs out: similar songs you don't know yet follow. If there are none, the other search results do. */
 const extend = () => {
   const q = queue, seed = songs.get(q[qi]); if (more?.q === q) return more.p;
@@ -339,6 +357,51 @@ const newList = async (first) => {
   go({ kind: 'list', id }); $('name').focus(); $('name').select();
 };
 const editList = (l, p) => { Object.assign(l, p); drawSide(); return call('playlist_edit', { id: l.id, ...p }); };
+/* Copying a Spotify playlist. It goes on while you do something else; deleting the new playlist stops it. */
+let copying = null;
+const drawCopy = () => {
+  const c = copying, busy = c && !c.over;
+  $('view').innerHTML = `<div class="set"><h1>Copy from Spotify</h1>
+  <section><p class="meta">Paste the link to a public playlist or album. In Spotify: Share, then Copy link.</p>
+    <div class="line"><input class="txt" id="copylink" style="flex:1" value="${esc(view.link || '')}" placeholder="https://open.spotify.com/playlist/…" aria-label="Spotify link" spellcheck="false" ${busy ? 'disabled' : ''}><button class="b main" data-a="copylink" ${busy ? 'disabled' : ''}>Copy playlist</button></div>
+    <small>Songjar reads the song names from Spotify’s public player page and finds the songs on YouTube Music. ${S.settings.save_all ? 'They’re saved to this computer one after another.' : 'They aren’t saved to this computer, because “Save every song I add” is off.'}</small></section>
+  <section><div class="line"><div>Longer than 100 songs, or private?<small>Spotify only shows the first 100 songs without a login. Websites like Exportify can turn your playlist into a CSV file with all of them</small></div><button class="b" data-a="copyfile" ${busy ? 'disabled' : ''}>Choose a CSV file</button></div></section>
+  <section id="copysays" role="status"></section></div>`;
+  copySays();
+};
+const copySays = () => {
+  const e = $('copysays'), c = copying; if (!e) return;
+  e.hidden = !c; if (!c) return;
+  if (!c.total) { e.innerHTML = '<p class="meta">Reading the playlist…</p>'; return; }
+  e.innerHTML = `<div class="line"><div><b>${esc(c.name)}</b><small>${c.over ? `${c.stopped ? `Stopped: ${esc(c.stopped)}. ` : 'Done. '}${c.got} of ${count(c.total, 'song')} copied` : `Finding songs: ${c.done} of ${c.total}. About ${count(Math.ceil((c.total - c.done) * 1.4 / 60), 'minute')} left`}</small></div>${c.over && c.next.length ? '<button class="b main" data-a="copygo">Continue</button>' : ''}${list(c.id) ? '<button class="b" data-a="copyopen">Open playlist</button>' : ''}</div>
+    ${c.cut ? '<p class="meta">Spotify only showed the first 100 songs. If there are more, use a CSV file.</p>' : ''}
+    ${c.missing.length ? `<h2 style="margin-top:18px">Not found</h2>${c.missing.map((w, i) => `<div class="line"><div>${esc(w.title)}<small>${esc(w.artist)}</small></div><button class="b" data-a="copysearch" data-n="${i}">Search</button></div>`).join('')}` : ''}`;
+};
+const copyList = async from => {
+  if (copying && !copying.over) return;
+  const c = copying = { done: 0, got: 0, total: 0, missing: [] }; if (view.kind === 'copy') { view.link = from.link; drawCopy(); }
+  let l; try { l = await call('copy_read', from); } catch { copying = null; if (view.kind === 'copy') drawCopy(); return; }
+  const color = COLORS[S.playlists.length % 5], icon = Object.keys(ICONS)[S.playlists.length % 10], name = (l.name || 'From Spotify').slice(0, 60);
+  Object.assign(c, { name, total: l.songs.length, cut: l.cut, ids: [], next: l.songs.map((w, i) => [w, i]), id: await call('playlist_new', { name, icon, color }) });
+  S.playlists.push({ id: c.id, name, icon, color, songs: [] }); drawSide(); return copyOn();
+};
+/* One song at a time with a pause in between: YouTube Music shuts the door on anyone who asks too fast.
+   If it does, the rest waits for the Continue button. */
+const copyOn = async () => {
+  const c = copying; c.over = false; c.stopped = null; if (view.kind === 'copy') drawCopy();
+  const show = async () => { const p = list(c.id); if (!p) return; await setList(p, [...new Set([...c.ids.filter(Boolean), ...p.songs])]); if (view.kind === 'list' && view.id === c.id && document.activeElement?.id !== 'name') refresh(); };
+  while (c.next.length) {
+    const [w, i] = c.next[0], pause = new Promise(r => setTimeout(r, 1200));
+    try {
+      const h = await invoke('copy_find', { song: w });
+      if (!list(c.id)) { c.stopped = 'the playlist was deleted'; c.next = []; break; }
+      if (h) { c.ids[i] = (await addSong(h)).id; c.got++; } else c.missing.push(w);
+    } catch (e) { c.stopped = String(e); break; }
+    c.next.shift(); c.done++; if (c.done % 5 === 0) await show(); copySays(); if (c.next.length) await pause;
+  }
+  await show(); c.over = true; if (view.kind === 'copy') drawCopy();
+  toast(c.stopped ? `Copying stopped: ${c.stopped}` : `Copied ${c.got} of ${count(c.total, 'song')} into ${c.name}`);
+};
 const addFolder = async () => {
   const folder = await dialog.open({ directory: true, title: 'Choose a folder with music' }); if (!folder) return;
   toast('Adding songs…'); const n = await call('import', { folder }); await reload(); refresh(); toast(n ? `Added ${count(n, 'song')}` : 'There are no songs in that folder');
@@ -380,6 +443,7 @@ const songMenu = (s, x, y) => openMenu(x, y, [
 $('nav').onclick = e => { const b = e.target.closest('button'); if (b) { go({ kind: b.dataset.k, i: +b.dataset.i }); if (b.dataset.k === 'settings') loadMods().then(() => view.kind === 'settings' && refresh()); } };
 $('lists').onclick = e => { const b = e.target.closest('button'); if (b) go({ kind: 'list', id: +b.dataset.id }); };
 $('new').onclick = () => newList();
+$('copy').onclick = () => go({ kind: 'copy' });
 $('by').onclick = () => call('show', { what: 'discord' });
 $('keep').onclick = () => { const s = cur(), q = $('keep').getBoundingClientRect(); if (s) addMenu(s, q.left, q.top - 60); };
 const win = window.__TAURI__.window.getCurrentWindow();
@@ -387,6 +451,7 @@ $('w-min').onclick = () => win.minimize(); $('w-max').onclick = () => win.toggle
 const drawMax = async () => { const m = await win.isMaximized(); $('w-max').setAttribute('aria-label', m ? 'Restore' : 'Maximise'); $('w-max').firstElementChild.innerHTML = m ? '<rect x="1.500" y="3.500" width="7" height="7" rx="1.300"/><path d="M4 1.500h5a1.500 1.500 0 0 1 1.500 1.500v5"/>' : '<rect x="2" y="2" width="8" height="8" rx="1.500"/>'; };
 win.onResized(() => { clearTimeout(drawMax.t); drawMax.t = setTimeout(drawMax, 80); }); drawMax();
 $('cozy').onclick = () => { set({ cozy: !S.settings.cozy }); applyTheme(); if (view.kind === 'settings') refresh(); };
+$('q').addEventListener('focus', () => invoke('warm').catch(() => {}));
 let typing; $('q').oninput = () => { clearTimeout(typing); typing = setTimeout(search, 300); };
 $('q').onkeydown = e => { if (e.key === 'Enter') { clearTimeout(typing); search(); } if (e.key === 'Escape') { $('q').value = ''; search(); } };
 $('play').onclick = toggle; $('next').onclick = () => step(1); $('prev').onclick = () => step(-1);
@@ -397,7 +462,8 @@ $('seek').onchange = () => { seeking = false; now.pos = +$('seek').value; call('
 let volT; $('vol').oninput = () => { const v = +$('vol').value; fill($('vol')); invoke('control', { what: 'volume', value: v }); clearTimeout(volT); volT = setTimeout(() => set({ volume: v }), 400); };
 
 const V = $('view');
-const rowOf = e => { const li = e.target.closest('.tracks li'); return li && { li, s: li.dataset.id ? songs.get(+li.dataset.id) : shown[+li.dataset.i] }; };
+const songOf = li => li.dataset.id ? songs.get(+li.dataset.id) : shown[+li.dataset.i];
+const rowOf = e => { const li = e.target.closest('.tracks li'); return li && { li, s: songOf(li) }; };
 const playRow = async ({ li, s }) => {
   const search = view.kind === 'search';
   if (search || li.closest('#finds')) {
@@ -425,6 +491,11 @@ const acts = {
   musicdir: async () => { const d = await dialog.open({ directory: true, title: 'Where should new songs be saved?' }); if (d) { await set({ music_dir: d }); refresh(); toast('New songs go there. Saved ones stay where they are'); } },
   newmod: async () => { const id = await call('mod_new', { name: $('modname').value }); await loadMods(); refresh(); call('show', { what: 'mods' }); toast(`Created the folder ${id}`); },
   forget: async b => { if (!sure(b, 'Really delete?')) return; await call('history_clear'); finds = null; findsAt = 0; toast('Listening history deleted'); },
+  copylink: () => { const link = $('copylink').value.trim(); if (!link) return $('copylink').focus(); return copyList({ link }); },
+  copyfile: async () => { const file = await dialog.open({ title: 'Choose a CSV file with a playlist', filters: [{ name: 'Playlist', extensions: ['csv'] }] }); if (file) return copyList({ file }); },
+  copygo: () => copying?.over && copyOn(),
+  copyopen: () => go({ kind: 'list', id: copying.id }),
+  copysearch: b => { const w = copying.missing[b.dataset.n]; $('q').value = `${w.artist} ${w.title}`; search(); },
   finds: () => look(true),
   check: () => call('update_check'), update: () => call('update_now')
 };
@@ -442,7 +513,9 @@ V.onclick = async e => {
 };
 V.ondblclick = e => { const r = rowOf(e); if (r && !e.target.closest('button')) playRow(r); };
 V.oncontextmenu = e => { const r = rowOf(e); if (r?.s) { e.preventDefault(); (r.s.kept ? songMenu : addMenu)(r.s, e.clientX, e.clientY); } };
-let hover; V.onpointerover = e => { const r = rowOf(e); clearTimeout(hover); if (r?.s) hover = setTimeout(() => ready(r.s, false), 250); };
+new MutationObserver(glance).observe(V, { childList: true, subtree: true });
+V.addEventListener('scroll', glance, { passive: true }); addEventListener('resize', glance); document.addEventListener('visibilitychange', glance);
+let hover; V.onpointerover = e => { const r = rowOf(e); clearTimeout(hover); if (r?.s) hover = setTimeout(() => ready(r.s), 150); };
 V.addEventListener('pointerleave', () => clearTimeout(hover));
 V.oninput = e => {
   const t = e.target;
@@ -455,7 +528,7 @@ V.onchange = async e => {
   if (e.target.id === 'name') editList(list(view.id), { name: e.target.value.trim() || 'Untitled' });
   if (e.target.id === 'color') { await editList(list(view.id), { color: e.target.value }); refresh(); }
 };
-V.onkeydown = e => { if (e.key === 'Enter' && e.target.id === 'name') e.target.blur(); if (e.key === 'Enter' && e.target.id === 'modname') acts.newmod(); };
+V.onkeydown = e => { if (e.key === 'Enter' && e.target.id === 'name') e.target.blur(); if (e.key === 'Enter' && e.target.id === 'modname') acts.newmod(); if (e.key === 'Enter' && e.target.id === 'copylink') acts.copylink(); };
 /* a file without a picture inside falls back to the one from the internet, then to none */
 const noArt = ({ target: i }) => { if (i.tagName !== 'IMG') return; const u = i.dataset.else; if (u) { delete i.dataset.else; i.src = u; } else if (i.src.startsWith('https:') && !i.dataset.again) { i.dataset.again = 1; const src = i.src; i.style.visibility = 'hidden'; setTimeout(() => { i.style.visibility = ''; i.src = src; }, 1500); } else i.remove(); };
 V.addEventListener('error', noArt, true); $('np').addEventListener('error', noArt, true);
